@@ -1,0 +1,120 @@
+import type { Vec } from '../engine/geom';
+
+/** A point on a closed outline. Handles are stored relative to the anchor. */
+export interface Anchor {
+  id: string;
+  x: number;
+  y: number;
+  hin: Vec; // handle toward previous anchor
+  hout: Vec; // handle toward next anchor
+  smooth: boolean; // true: hin/hout kept collinear (G1 continuity)
+}
+
+/** 2x3 affine matrix [a,b,c,d,e,f] mapping image pixels to centimetres: x' = a*x + c*y + e, y' = b*x + d*y + f */
+export type Mat = [number, number, number, number, number, number];
+
+export interface ScanImage {
+  src: string; // data URL
+  w: number;
+  h: number;
+  m: Mat;
+  opacity: number;
+}
+
+export type LineKey = 'underbust' | 'waist' | 'upperHip' | 'hip';
+export const LINE_KEYS: LineKey[] = ['underbust', 'waist', 'upperHip', 'hip'];
+export const LINE_LABEL: Record<LineKey, string> = {
+  underbust: 'Underbust',
+  waist: 'Waist',
+  upperHip: 'Upper hip',
+  hip: 'Hip',
+};
+export const LINE_COLOR: Record<LineKey, string> = {
+  underbust: '#7c3aed',
+  waist: '#dc2626',
+  upperHip: '#0891b2',
+  hip: '#16a34a',
+};
+
+/** A reference line inside a piece: y position (cm) at the left (CF-side) seam and at the right seam. */
+export interface RefLine {
+  yL: number;
+  yR: number;
+}
+
+export interface Range {
+  from: string; // anchor id
+  to: string; // anchor id, reached by walking forward along the outline
+}
+
+export interface Corners {
+  tl: string;
+  tr: string;
+  bl: string;
+  br: string;
+}
+
+export interface Piece {
+  id: string;
+  name: string;
+  outline: Anchor[];
+  image?: ScanImage;
+  corners?: Corners;
+  lines: Partial<Record<LineKey, RefLine>>;
+  /** corset pieces: part of the outline where the cup is sewn on */
+  cupLine?: Range;
+  /** cup pieces: part of the outline forming the cup rim (attaches to the cup bed) */
+  rim?: Range;
+  /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
+  cupSeams?: { label: string; range: Range }[];
+}
+
+export interface MeasureInput {
+  target: number | null; // body / finished measurement in cm; null = keep pattern size
+  ease: number; // cm added to the target (negative = reduction)
+}
+
+export type VertKey = 'waistToUnderbust' | 'waistToUpperHip' | 'waistToHip';
+export const VERT_KEYS: VertKey[] = ['waistToUnderbust', 'waistToUpperHip', 'waistToHip'];
+export const VERT_LINE: Record<VertKey, LineKey> = {
+  waistToUnderbust: 'underbust',
+  waistToUpperHip: 'upperHip',
+  waistToHip: 'hip',
+};
+export const VERT_LABEL: Record<VertKey, string> = {
+  waistToUnderbust: 'Waist → underbust (cup start), at centre front',
+  waistToUpperHip: 'Waist → upper hip, at centre front',
+  waistToHip: 'Waist → hip, at centre front',
+};
+
+export type SizeSystem = 'EU' | 'UK' | 'US';
+
+export interface CupSize {
+  band: number; // EU band (cm): 60, 65, 70 …
+  cup: number; // EU cup index: 0 = AA, 1 = A, …
+}
+
+export interface Measurements {
+  circ: Record<LineKey, MeasureInput>;
+  vert: Record<VertKey, MeasureInput>;
+  bodyBust: number | null;
+  bodyUnderbust: number | null;
+  apexSpan: number | null;
+  neckToBust: number | null;
+  upperHipOffset: number; // cm below the waist
+  seamWeights: number[]; // per seam (between piece i and i+1), default 1
+  cupMode: 'cupDrives' | 'corsetDrives';
+  cupOriginal: CupSize;
+  sizeSystem: SizeSystem;
+  smoothGradedStraights: boolean;
+  trueSeams: boolean;
+}
+
+export interface Project {
+  version: 1;
+  name: string;
+  pieces: Piece[]; // corset pieces for one half, centre front → centre back
+  cupPieces: Piece[]; // pieces of one cup
+  enabledLines: Record<LineKey, boolean>;
+  m: Measurements;
+}

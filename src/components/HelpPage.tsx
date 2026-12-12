@@ -1,0 +1,66 @@
+export function HelpPage() {
+  return (
+    <div className="help-page">
+      <section className="card">
+        <h2>How Resize Studio works</h2>
+        <ol>
+          <li>
+            <b>Corset pattern.</b> Add one piece per pattern piece for one half of the corset, ordered from centre front to centre back.
+            Load the scan (enter the scanner DPI, or use <i>Calibrate</i> on a ruler in the scan), then trace the seam line with the pen
+            tool, or import an SVG traced elsewhere. Orient each piece with the top up and the centre-front side on the left. Check the
+            four corners (TL/TR/BL/BR) — they decide which edges are seams. Drag the coloured reference lines (underbust, waist, upper
+            hip, hip) to their place. If a piece does not reach a line, put the line where it belongs: the piece is extended as a dashed
+            <i> ghost</i> so it is resized in proportion. Mark the cup line (where the cup is sewn) on the front pieces.
+          </li>
+          <li>
+            <b>Cup pattern.</b> Add the pieces of one cup with the rim at the bottom. Mark the rim on each piece (the edges that are sewn
+            to the cup line). The rim pieces together should be as long as the corset's cup line.
+          </li>
+          <li>
+            <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
+            shown next to them.
+          </li>
+          <li>
+            <b>Result.</b> Compare with the original, check the seam table and warnings, and download a full-size tiled PDF with the
+            seam allowance you choose.
+          </li>
+        </ol>
+      </section>
+      <section className="card">
+        <h3>The resizing method</h3>
+        <ul>
+          <li>
+            <b>Width.</b> For each horizontal line, the difference between target and pattern is spread over the seams (never at centre
+            front or centre back), using the seam weights. Each seam's share is split between its two pieces so that their seam
+            sections between reference lines stay the same length.
+          </li>
+          <li>
+            <b>Height.</b> The waist stays in place. Distances from the waist to the underbust, upper hip and hip are scaled by the
+            vertical factors, and the parts above and below follow smoothly.
+          </li>
+          <li>
+            <b>Smoothness.</b> Each piece is warped by one smooth (C¹) field built through the reference lines. Bézier points and their
+            handles are carried through the field together, so smooth points stay smooth and corners stay corners: no new peaks.
+            Straight edges stay straight between points. A straight seam that crosses a reference line can only bend there (or curve
+            gently if you enable that option), and is reported.
+          </li>
+          <li>
+            <b>Cup.</b> The bra size comes from full bust and underbust (EN 13402: band = underbust rounded to 5 cm; 2 cm bust difference
+            per cup, A = 12–14 cm). The breast is modelled as a spherical cap: root (wire) width grows ~0.6 cm per sister size step, and
+            the projection follows from the bust difference. The cup pattern is scaled along the rim and toward the apex by the
+            model's ratios. The rim is then fitted exactly to the cup bed (or the other way round), whatever the shape or the number of
+            cup pieces. The corset's cup line keeps its end points, so seams are not affected, and only its depth changes.
+          </li>
+        </ul>
+      </section>
+      <section className="card">
+        <h3>Shortcuts</h3>
+        <p>
+          <kbd>V</kbd> select · <kbd>P</kbd> pen · <kbd>M</kbd> measure · <kbd>H</kbd>/<kbd>space</kbd> pan · scroll to zoom · <kbd>S</kbd>{' '}
+          toggle smooth · <kbd>Del</kbd> delete point · <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo
+        </p>
+        <p className="muted">Projects are saved automatically in this browser. Use “Save file” to keep a copy or move it to another computer.</p>
+      </section>
+    </div>
+  );
+}

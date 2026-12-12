@@ -1,0 +1,321 @@
+import { useMemo } from 'react';
+import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LABEL, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
+import { normalize } from '../model/normalize';
+import { prepare } from '../engine/deform';
+import { dist } from '../engine/geom';
+import { EU_BANDS, EU_CUPS, breastModel, formatSize, sizeFromBody, cupScale } from '../engine/sizing';
+
+interface Props {
+  project: Project;
+  setProject: (p: Project) => void;
+  pushHistory: () => void;
+}
+
+export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
+  const p = normalize(project);
+  const m = project.m;
+  const setM = (patch: Partial<Project['m']>) => setProject({ ...project, m: { ...project.m, ...patch } });
+
+  // derived pattern measurements
+  const derived = useMemo(() => {
+    try {
+      const keys = LINE_KEYS.filter((k) => p.enabledLines[k] || k === 'waist');
+      const preps = p.pieces.filter((x) => x.outline.length >= 3).map((pc, i, arr) =>
+        prepare(pc, { keys, isFirst: i === 0, isLast: i === arr.length - 1, smoothGradedStraights: false }),
+      );
+      const circ: Partial<Record<LineKey, number>> = {};
+      const perPiece: Partial<Record<LineKey, number[]>> = {};
+      for (const k of keys) {
+        perPiece[k] = preps.map((pr) => {
+          const l = pr.lines.find((x) => x.key === k)!;
+          return dist(l.L, l.R);
+        });
+        circ[k] = 2 * perPiece[k]!.reduce((a, b) => a + b, 0);
+      }
+      const vert: Record<string, number> = {};
+      if (preps.length) {
+        const w = preps[0].lines.find((l) => l.key === 'waist')!.L;
+        for (const vk of VERT_KEYS) {
+          const l = preps[0].lines.find((x) => x.key === VERT_LINE[vk]);
+          if (l) vert[vk] = Math.abs(l.L.y - w.y);
+        }
+      }
+      return { circ, perPiece, vert, error: null as string | null };
+    } catch (e) {
+      return { circ: {}, perPiece: {}, vert: {}, error: String((e as Error).message ?? e) };
+    }
+  }, [p]);
+
+  const size = m.bodyBust && m.bodyUnderbust && m.bodyBust > m.bodyUnderbust ? sizeFromBody(m.bodyBust, m.bodyUnderbust) : null;
+
+  const placeUpperHip = () => {
+    pushHistory();
+    setProject({
+      ...project,
+      pieces: p.pieces.map((pc) => {
+        const w = pc.lines.waist;
+        if (!w) return pc;
+        return { ...pc, lines: { ...pc.lines, upperHip: { yL: w.yL + m.upperHipOffset, yR: w.yR + m.upperHipOffset } } };
+      }),
+    });
+  };
+
+  return (
+    <div className="measure-page">
+      <section className="card">
+        <h3>Horizontal lines (full circumference)</h3>
+        <p className="muted">
+          Pattern values are derived from the pieces × 2 (both halves). Enter the finished measurement you want; ease is added
+          to it (use a negative value for waist reduction). Leave empty to keep the pattern's size.
+        </p>
+        {derived.error && <p className="error">{derived.error}</p>}
+        <table className="grid">
+          <thead>
+            <tr>
+              <th>Line</th>
+              <th>Use</th>
+              <th>Pattern now</th>
+              <th>Measurement</th>
+              <th>Ease</th>
+              <th>Pattern target</th>
+            </tr>
+          </thead>
+          <tbody>
+            {LINE_KEYS.map((k) => (
+              <tr key={k}>
+                <td style={{ color: LINE_COLOR[k], fontWeight: 600 }}>{LINE_LABEL[k]}</td>
+                <td>
+                  <input
+                    type="checkbox"
+                    disabled={k === 'waist'}
+                    checked={project.enabledLines[k]}
+                    onChange={(e) => setProject({ ...project, enabledLines: { ...project.enabledLines, [k]: e.target.checked } })}
+                  />
+                </td>
+                <td>{fmt(derived.circ[k])}</td>
+                <MeasureCells v={m.circ[k]} on={(v) => setM({ circ: { ...m.circ, [k]: v } })} />
+                <td>{m.circ[k].target != null ? fmt(m.circ[k].target! + m.circ[k].ease) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="row">
+          <label>
+            Upper hip line is{' '}
+            <input className="num" type="number" value={m.upperHipOffset} onChange={(e) => setM({ upperHipOffset: +e.target.value })} /> cm below
+            the waist
+          </label>
+          <button onClick={placeUpperHip}>Place upper-hip lines on all pieces</button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h3>Vertical lengths</h3>
+        <p className="muted">Measured at centre front. Every seam is lengthened in the same proportion, including the parts above the underbust and below the hip.</p>
+        <table className="grid">
+          <thead>
+            <tr>
+              <th>Length</th>
+              <th>Pattern now</th>
+              <th>Measurement</th>
+              <th>Ease</th>
+              <th>Factor</th>
+            </tr>
+          </thead>
+          <tbody>
+            {VERT_KEYS.map((k) => {
+              const o = derived.vert[k];
+              const t = m.vert[k].target != null ? m.vert[k].target! + m.vert[k].ease : null;
+              return (
+                <tr key={k}>
+                  <td>{VERT_LABEL[k]}</td>
+                  <td>{fmt(o)}</td>
+                  <MeasureCells v={m.vert[k]} on={(v) => setM({ vert: { ...m.vert, [k]: v } })} />
+                  <td>{t != null && o ? `×${(t / o).toFixed(3)}` : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="card">
+        <h3>Where the extra width goes</h3>
+        <p className="muted">
+          Centre front and centre back are never changed. Each seam gets a share of the change, split between the two pieces it
+          joins. Weight 0 locks a seam; 2 gives it twice the share.
+        </p>
+        <table className="grid">
+          <thead>
+            <tr>
+              <th>Seam</th>
+              <th>Weight</th>
+            </tr>
+          </thead>
+          <tbody>
+            {p.m.seamWeights.map((w, i) => (
+              <tr key={i}>
+                <td>
+                  {p.pieces[i]?.name} / {p.pieces[i + 1]?.name}
+                </td>
+                <td>
+                  <input
+                    className="num"
+                    type="number"
+                    step={0.1}
+                    min={0}
+                    value={w}
+                    onChange={(e) => {
+                      const sw = p.m.seamWeights.slice();
+                      sw[i] = Math.max(0, +e.target.value);
+                      setM({ seamWeights: sw });
+                    }}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <label className="check">
+          <input type="checkbox" checked={m.trueSeams} onChange={(e) => setM({ trueSeams: e.target.checked })} /> Keep matching seams equally long
+          (rebalances each seam's share between its two pieces)
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={m.smoothGradedStraights} onChange={(e) => setM({ smoothGradedStraights: e.target.checked })} /> Smooth
+          graded straight seams (curve gently instead of bending at a line)
+        </label>
+      </section>
+
+      <section className="card">
+        <h3>Bust and cup</h3>
+        <div className="form-grid">
+          <label>
+            Full bust <NumOpt v={m.bodyBust} on={(v) => setM({ bodyBust: v })} /> cm
+          </label>
+          <label>
+            Underbust (body) <NumOpt v={m.bodyUnderbust} on={(v) => setM({ bodyUnderbust: v })} /> cm
+          </label>
+          <label>
+            Apex to apex <NumOpt v={m.apexSpan} on={(v) => setM({ apexSpan: v })} /> cm
+          </label>
+          <label>
+            Neck (shoulder point) to bust apex <NumOpt v={m.neckToBust} on={(v) => setM({ neckToBust: v })} /> cm
+          </label>
+        </div>
+        {size && (
+          <div className="size-box">
+            <div>
+              Bra size: <b>{formatSize(size.size, 'EU')}</b> EU · <b>{formatSize(size.size, 'UK')}</b> UK · <b>{formatSize(size.size, 'US')}</b> US
+            </div>
+            <div className="muted">
+              Bust − underbust = {size.diff.toFixed(1)} cm (EN 13402: 2 cm per cup step, A = 12–14 cm). Band = underbust rounded to 5 cm.
+            </div>
+          </div>
+        )}
+        <div className="row">
+          <label>
+            Cup pattern was drafted for size{' '}
+            <select value={m.cupOriginal.band} onChange={(e) => setM({ cupOriginal: { ...m.cupOriginal, band: +e.target.value } })}>
+              {EU_BANDS.map((b) => (
+                <option key={b}>{b}</option>
+              ))}
+            </select>
+            <select value={m.cupOriginal.cup} onChange={(e) => setM({ cupOriginal: { ...m.cupOriginal, cup: +e.target.value } })}>
+              {EU_CUPS.map((c, i) => (
+                <option key={c} value={i}>
+                  {c}
+                </option>
+              ))}
+            </select>{' '}
+            (EU) = {formatSize(m.cupOriginal, 'UK')} UK
+          </label>
+        </div>
+        {size && <CupModelTable orig={m.cupOriginal} target={size.size} />}
+        <div className="row">
+          <label className="check">
+            <input type="radio" checked={m.cupMode === 'cupDrives'} onChange={() => setM({ cupMode: 'cupDrives' })} /> Cup size sets the rim
+            length; the corset's cup line is reshaped to match
+          </label>
+        </div>
+        <div className="row">
+          <label className="check">
+            <input type="radio" checked={m.cupMode === 'corsetDrives'} onChange={() => setM({ cupMode: 'corsetDrives' })} /> The resized corset's cup
+            line sets the rim length; the cup follows it
+          </label>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function CupModelTable({ orig, target }: { orig: { band: number; cup: number }; target: { band: number; cup: number } }) {
+  const a = breastModel(orig),
+    b = breastModel(target);
+  const sc = cupScale(orig, target);
+  return (
+    <table className="grid small">
+      <thead>
+        <tr>
+          <th />
+          <th>Pattern cup ({formatSize(orig, 'EU')})</th>
+          <th>Target ({formatSize(target, 'EU')})</th>
+          <th>Scale</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Breast root / wire width</td>
+          <td>{a.rootWidth.toFixed(1)} cm</td>
+          <td>{b.rootWidth.toFixed(1)} cm</td>
+          <td>×{sc.rim.toFixed(3)} along the rim</td>
+        </tr>
+        <tr>
+          <td>Projection</td>
+          <td>{a.projection.toFixed(1)} cm</td>
+          <td>{b.projection.toFixed(1)} cm</td>
+          <td />
+        </tr>
+        <tr>
+          <td>Rim → apex arc</td>
+          <td>{a.meridian.toFixed(1)} cm</td>
+          <td>{b.meridian.toFixed(1)} cm</td>
+          <td>×{sc.depth.toFixed(3)} toward apex</td>
+        </tr>
+        <tr>
+          <td>Volume (model)</td>
+          <td>{Math.round(a.volumeMl)} ml</td>
+          <td>{Math.round(b.volumeMl)} ml</td>
+          <td />
+        </tr>
+      </tbody>
+    </table>
+  );
+}
+
+function MeasureCells({ v, on }: { v: MeasureInput; on: (v: MeasureInput) => void }) {
+  return (
+    <>
+      <td>
+        <NumOpt v={v.target} on={(t) => on({ ...v, target: t })} />
+      </td>
+      <td>
+        <input className="num" type="number" step={0.5} value={v.ease} onChange={(e) => on({ ...v, ease: +e.target.value || 0 })} />
+      </td>
+    </>
+  );
+}
+
+function NumOpt({ v, on }: { v: number | null; on: (v: number | null) => void }) {
+  return (
+    <input
+      className="num"
+      type="number"
+      step={0.1}
+      value={v ?? ''}
+      placeholder="—"
+      onChange={(e) => on(e.target.value === '' ? null : +e.target.value)}
+    />
+  );
+}
+
+const fmt = (x: number | undefined | null) => (x == null || !Number.isFinite(x) ? '—' : `${x.toFixed(2)} cm`);

@@ -1,0 +1,534 @@
+import {
+  LINE_KEYS,
+  VERT_KEYS,
+  VERT_LINE,
+  type Anchor,
+  type Corners,
+  type CupSize,
+  type LineKey,
+  type Piece,
+  type Project,
+  type Range,
+  type VertKey,
+} from '../model/types';
+import { add, dist, len, mul, norm, sub, dot, type Vec } from './geom';
+import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, type Prepared } from './deform';
+import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, seamsOf, type Seams } from './outline';
+import { cupScale, sizeFromBody, type BreastModel } from './sizing';
+import { tangentC } from './geom';
+
+export interface PieceResult {
+  piece: Piece;
+  orig: Anchor[]; // refined original outline
+  out: Anchor[];
+  origLines: LineGeo[];
+  lines: LineGeo[];
+  seamsOrig: Seams;
+  seams: Seams;
+  corners: Corners;
+  cupLine?: Range;
+}
+
+export interface CupPieceResult {
+  piece: Piece;
+  orig: Anchor[];
+  out: Anchor[];
+}
+
+export interface LineReport {
+  key: LineKey;
+  original: number;
+  target: number;
+  achieved: number;
+}
+export interface VertReport {
+  key: VertKey;
+  original: number;
+  target: number;
+  achieved: number;
+  factor: number;
+}
+export interface SeamSection {
+  label: string;
+  origA: number;
+  origB: number;
+  newA: number;
+  newB: number;
+}
+export interface SeamReport {
+  between: [string, string];
+  sections: SeamSection[];
+  totalA: number;
+  totalB: number;
+  origTotalA: number;
+  origTotalB: number;
+}
+export interface CupReport {
+  targetSize?: CupSize;
+  originalSize: CupSize;
+  bustDiff?: number;
+  scale?: { rim: number; depth: number; m0: BreastModel; m1: BreastModel };
+  bedOriginal: number;
+  bedBeforeMatch: number;
+  bedFinal: number;
+  rimOriginal: number;
+  rimFinal: number;
+  targetLength: number;
+  bedDepthFactor: number;
+  cupSx: number;
+  cupSy: number;
+  cupSeams: { label: string; lengths: { piece: string; orig: number; now: number }[] }[];
+  apexSpanPattern?: number;
+}
+
+export interface SolveResult {
+  corset: PieceResult[];
+  cups: CupPieceResult[];
+  lines: LineReport[];
+  verts: VertReport[];
+  seams: SeamReport[];
+  cup?: CupReport;
+  warnings: string[];
+}
+
+const lineLen = (l: LineGeo) => dist(l.L, l.R);
+
+export function solve(project: Project): SolveResult {
+  const warnings: string[] = [];
+  const { m } = project;
+  const keys = LINE_KEYS.filter((k) => project.enabledLines[k] || k === 'waist');
+  const pieces = project.pieces.filter((p) => p.outline.length >= 3);
+  if (!pieces.length) throw new Error('Add at least one corset piece with an outline.');
+  const n = pieces.length;
+  const preps: Prepared[] = pieces.map((p, i) =>
+    prepare(p, { keys, isFirst: i === 0, isLast: i === n - 1, smoothGradedStraights: m.smoothGradedStraights }),
+  );
+  const lineOf = (pr: { lines: LineGeo[] }, k: LineKey) => pr.lines.find((l) => l.key === k)!;
+
+  // ---- original measurements
+  const C0: Partial<Record<LineKey, number>> = {};
+  const C1: Partial<Record<LineKey, number>> = {};
+  for (const k of keys) {
+    C0[k] = 2 * preps.reduce((s, p) => s + lineLen(lineOf(p, k)), 0);
+    const inp = m.circ[k];
+    C1[k] = inp.target != null && inp.target > 0 ? inp.target + inp.ease : C0[k]!;
+  }
+  // vertical factors measured at centre front (left seam of first piece)
+  const cf = preps[0];
+  const wCF = lineOf(cf, 'waist').L;
+  const v: Partial<Record<LineKey, number>> = {};
+  const vertOrig: Partial<Record<VertKey, number>> = {};
+  for (const vk of VERT_KEYS) {
+    const lk = VERT_LINE[vk];
+    if (!keys.includes(lk)) continue;
+    const o = Math.abs(lineOf(cf, lk).L.y - wCF.y);
+    vertOrig[vk] = o;
+    const inp = m.vert[vk];
+    v[lk] = inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
+  }
+
+  // ---- distribution of additions over seams
+  const weights = Array.from({ length: Math.max(0, n - 1) }, (_, s) => Math.max(0, m.seamWeights[s] ?? 1));
+  const wsum = weights.reduce((a, b) => a + b, 0) || 1;
+  const delta: Partial<Record<LineKey, number>> = {};
+  for (const k of keys) delta[k] = C1[k]! - C0[k]!;
+  const r: Record<string, number[]> = {};
+  for (const k of keys) r[k] = new Array(Math.max(0, n - 1)).fill(0.5);
+
+  const paramsFor = (i: number): DeformParams => {
+    const addv: DeformParams['add'] = {};
+    for (const k of keys) {
+      const half = delta[k]! / 2;
+      const seamAdd = (s: number) => (half * weights[s]) / wsum;
+      let aL = 0,
+        aR = 0;
+      if (n === 1) aR = half;
+      else {
+        if (i > 0) aL = (1 - r[k][i - 1]) * seamAdd(i - 1);
+        if (i < n - 1) aR = r[k][i] * seamAdd(i);
+      }
+      addv[k] = { aL, aR };
+    }
+    return { add: addv, v };
+  };
+
+  const deformAll = () => preps.map((p, i) => deform(p, paramsFor(i)));
+
+  // ---- iterate to hit circumference targets exactly (slanted lines are not exactly linear)
+  let defs = deformAll();
+  for (let it = 0; it < 4; it++) {
+    let maxErr = 0;
+    for (const k of keys) {
+      const c = 2 * defs.reduce((s, d) => s + lineLen(lineOf(d, k)), 0);
+      delta[k]! += C1[k]! - c;
+      maxErr = Math.max(maxErr, Math.abs(C1[k]! - c));
+    }
+    defs = deformAll();
+    if (maxErr < 1e-4) break;
+  }
+
+  // ---- seam truing: choose how each seam's addition is split between its two pieces so that
+  // the seam sections between reference lines come out equally long on both pieces.
+  const sectionPairs = (s: number) => {
+    const A = preps[s],
+      B = preps[s + 1];
+    const levels = keys
+      .map((k) => ({ k, a: lineOf(A, k), b: lineOf(B, k) }))
+      .filter((e) => e.a.idR && e.b.idL)
+      .sort((x, y) => x.a.R.y - y.a.R.y);
+    return levels;
+  };
+  if (m.trueSeams && n > 1) {
+    for (let s = 0; s < n - 1; s++) {
+      const levels = sectionPairs(s);
+      const wi = levels.findIndex((e) => e.k === 'waist');
+      if (wi < 0 || levels.length < 2) continue;
+      const mismatch = (lo: number, hi: number) => {
+        const dA = deform(preps[s], paramsFor(s));
+        const dB = deform(preps[s + 1], paramsFor(s + 1));
+        const sA = seamsOf(dA.outline, preps[s].corners).right;
+        const sB = seamsOf(dB.outline, preps[s + 1].corners).left;
+        const la = seamSectionLength(dA.outline, sA, levels[lo].a.idR!, levels[hi].a.idR!) ?? 0;
+        const lb = seamSectionLength(dB.outline, sB, levels[lo].b.idL!, levels[hi].b.idL!) ?? 0;
+        return la - lb;
+      };
+      const order: [number, number][] = []; // [level to solve, neighbour toward waist]
+      for (let j = wi - 1; j >= 0; j--) order.push([j, j + 1]);
+      for (let j = wi + 1; j < levels.length; j++) order.push([j, j - 1]);
+      for (let sweep = 0; sweep < 3; sweep++) {
+        for (const [j, nb] of order) {
+          const k = levels[j].k;
+          if (Math.abs(delta[k]!) < 1e-6) continue;
+          const lo = Math.min(j, nb),
+            hi = Math.max(j, nb);
+          const f = (val: number) => {
+            r[k][s] = val;
+            return mismatch(lo, hi);
+          };
+          let a = 0,
+            b = 1;
+          let fa = f(a),
+            fb = f(b);
+          if (fa * fb > 0) {
+            r[k][s] = Math.abs(fa) < Math.abs(fb) ? 0 : 1;
+            continue;
+          }
+          for (let it = 0; it < 30; it++) {
+            const mid = (a + b) / 2;
+            const fm = f(mid);
+            if (fa * fm <= 0) {
+              b = mid;
+              fb = fm;
+            } else {
+              a = mid;
+              fa = fm;
+            }
+          }
+          r[k][s] = (a + b) / 2;
+        }
+      }
+    }
+    defs = deformAll();
+  }
+
+  // ---- assemble corset results
+  let corset: PieceResult[] = preps.map((p, i) => ({
+    piece: p.piece,
+    orig: p.outline,
+    out: defs[i].outline,
+    origLines: p.lines,
+    lines: defs[i].lines,
+    seamsOrig: p.seams,
+    seams: seamsOf(defs[i].outline, p.corners),
+    corners: p.corners,
+    cupLine: p.piece.cupLine,
+  }));
+
+  // ---- reports
+  const lines: LineReport[] = keys.map((k) => ({
+    key: k,
+    original: C0[k]!,
+    target: C1[k]!,
+    achieved: 2 * corset.reduce((s, c) => s + lineLen(lineOf(c, k)), 0),
+  }));
+  const verts: VertReport[] = [];
+  for (const vk of VERT_KEYS) {
+    const lk = VERT_LINE[vk];
+    if (vertOrig[vk] == null) continue;
+    const c0 = corset[0];
+    const ach = Math.abs(lineOf(c0, lk).L.y - lineOf(c0, 'waist').L.y);
+    const inp = m.vert[vk];
+    verts.push({
+      key: vk,
+      original: vertOrig[vk]!,
+      target: inp.target != null && inp.target > 0 ? inp.target + inp.ease : vertOrig[vk]!,
+      achieved: ach,
+      factor: v[lk] ?? 1,
+    });
+  }
+  const seams: SeamReport[] = [];
+  for (let s = 0; s < n - 1; s++) {
+    const A = corset[s],
+      B = corset[s + 1];
+    const pts = (pr: PieceResult, side: 'A' | 'B', orig: boolean) => {
+      const o = orig ? pr.orig : pr.out;
+      const ids = side === 'A' ? (orig ? pr.seamsOrig : pr.seams).right : (orig ? pr.seamsOrig : pr.seams).left;
+      return { o, ids };
+    };
+    const levels = sectionPairs(s);
+    const delimA = [preps[s].corners.tr, ...levels.map((e) => e.a.idR!), preps[s].corners.br];
+    const delimB = [preps[s + 1].corners.tl, ...levels.map((e) => e.b.idL!), preps[s + 1].corners.bl];
+    const names = ['top', ...levels.map((e) => e.k), 'bottom'];
+    const sections: SeamSection[] = [];
+    for (let q = 0; q < delimA.length - 1; q++) {
+      const g = (pr: PieceResult, side: 'A' | 'B', orig: boolean) => {
+        const { o, ids } = pts(pr, side, orig);
+        const d = side === 'A' ? delimA : delimB;
+        return seamSectionLength(o, ids, d[q], d[q + 1]) ?? NaN;
+      };
+      sections.push({
+        label: `${names[q]} → ${names[q + 1]}`,
+        origA: g(A, 'A', true),
+        origB: g(B, 'B', true),
+        newA: g(A, 'A', false),
+        newB: g(B, 'B', false),
+      });
+    }
+    const sum = (f: (x: SeamSection) => number) => sections.reduce((t, x) => t + f(x), 0);
+    seams.push({
+      between: [A.piece.name, B.piece.name],
+      sections,
+      totalA: sum((x) => x.newA),
+      totalB: sum((x) => x.newB),
+      origTotalA: sum((x) => x.origA),
+      origTotalB: sum((x) => x.origB),
+    });
+    const diffNew = Math.abs(sum((x) => x.newA) - sum((x) => x.newB));
+    const diffOrig = Math.abs(sum((x) => x.origA) - sum((x) => x.origB));
+    if (diffNew > 0.1 && diffNew > diffOrig + 0.05)
+      warnings.push(
+        `Seam ${A.piece.name} / ${B.piece.name}: lengths differ by ${(diffNew * 10).toFixed(1)} mm after resizing (originally ${(diffOrig * 10).toFixed(1)} mm).`,
+      );
+  }
+  // angles created on straight seams at grading lines
+  for (const c of corset) {
+    for (const l of c.lines)
+      for (const id of [l.idL, l.idR]) {
+        if (!id) continue;
+        const i = indexOfId(c.out, id);
+        const a = c.out[i];
+        if (a.smooth) continue;
+        const nn = c.out.length;
+        const prev = c.out[(i - 1 + nn) % nn],
+          next = c.out[(i + 1) % nn];
+        const t1 = tangentC(cubicBetween(c.out, prev.id, a.id), 1);
+        const t2 = tangentC(cubicBetween(c.out, a.id, next.id), 0);
+        const o1 = tangentC(cubicBetween(c.orig, prev.id, a.id), 1);
+        const o2 = tangentC(cubicBetween(c.orig, a.id, next.id), 0);
+        const ang = (u: Vec, w: Vec) => (Math.acos(Math.max(-1, Math.min(1, dot(u, w)))) * 180) / Math.PI;
+        const added = ang(t1, t2) - ang(o1, o2);
+        if (added > 0.75)
+          warnings.push(
+            `${c.piece.name}: straight seam bends by ${added.toFixed(1)}° at the ${l.key} line (enable "smooth graded straight seams" to curve it instead).`,
+          );
+      }
+  }
+  for (const lr of lines)
+    if (Math.abs(lr.achieved - lr.target) > 0.05)
+      warnings.push(`${lr.key}: achieved ${lr.achieved.toFixed(2)} cm vs target ${lr.target.toFixed(2)} cm.`);
+
+  // ---- cups
+  const { cupResult, cupPieces, corsetOut } = solveCups(project, corset, warnings);
+  corset = corsetOut;
+
+  return { corset, cups: cupPieces, lines, verts, seams, cup: cupResult, warnings };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cup bed and cup pattern
+
+/** Scale the cup-bed curve's depth (distance from its chord) by c; chord endpoints stay fixed. */
+export function scaleRangeDepth(o: Anchor[], range: Range, c: number): Anchor[] {
+  const ids = forwardIds(o, range.from, range.to);
+  if (ids.length < 2) return o;
+  const out = o.map((a) => ({ ...a, hin: { ...a.hin }, hout: { ...a.hout } }));
+  const A = out[indexOfId(out, ids[0])],
+    B = out[indexOfId(out, ids[ids.length - 1])];
+  const u = norm(sub(B, A));
+  const nrm = { x: -u.y, y: u.x };
+  const tv = (h: Vec) => add(mul(u, dot(h, u)), mul(nrm, c * dot(h, nrm)));
+  const tp = (p: Vec) => add(A, tv(sub(p, A)));
+  for (let k = 0; k < ids.length; k++) {
+    const a = out[indexOfId(out, ids[k])];
+    if (k > 0 && k < ids.length - 1) {
+      const p = tp(a);
+      a.x = p.x;
+      a.y = p.y;
+      a.hin = tv(a.hin);
+      a.hout = tv(a.hout);
+    } else if (k === 0) {
+      a.hout = tv(a.hout);
+      if (a.smooth && len(a.hout) > 1e-9 && len(a.hin) > 1e-9) a.hin = mul(norm(a.hout), -len(a.hin));
+    } else {
+      a.hin = tv(a.hin);
+      if (a.smooth && len(a.hin) > 1e-9 && len(a.hout) > 1e-9) a.hout = mul(norm(a.hin), -len(a.hout));
+    }
+  }
+  return out;
+}
+
+function bisect(f: (x: number) => number, lo: number, hi: number, iters = 50): { x: number; ok: boolean } {
+  let flo = f(lo);
+  const fhi = f(hi);
+  if (flo * fhi > 0) return { x: Math.abs(flo) < Math.abs(fhi) ? lo : hi, ok: false };
+  for (let i = 0; i < iters; i++) {
+    const mid = (lo + hi) / 2;
+    const fm = f(mid);
+    if (flo * fm <= 0) hi = mid;
+    else {
+      lo = mid;
+      flo = fm;
+    }
+  }
+  return { x: (lo + hi) / 2, ok: true };
+}
+
+export function scaleCupPiece(o: Anchor[], sx: number, sy: number): Anchor[] {
+  const b = bbox(o);
+  const cx = (b.minX + b.maxX) / 2,
+    by = b.maxY;
+  return o.map((a) => ({
+    ...a,
+    x: cx + (a.x - cx) * sx,
+    y: by + (a.y - by) * sy,
+    hin: { x: a.hin.x * sx, y: a.hin.y * sy },
+    hout: { x: a.hout.x * sx, y: a.hout.y * sy },
+  }));
+}
+
+function solveCups(project: Project, corset: PieceResult[], warnings: string[]) {
+  const { m } = project;
+  const bedPieces = corset.filter((c) => c.cupLine && indexOfId(c.out, c.cupLine.from) >= 0 && indexOfId(c.out, c.cupLine.to) >= 0);
+  const cupSrc = project.cupPieces.filter((p) => p.outline.length >= 3);
+  const bedOriginal = bedPieces.reduce((s, c) => s + rangeLength(c.orig, c.cupLine), 0);
+  const bedBefore = bedPieces.reduce((s, c) => s + rangeLength(c.out, c.cupLine), 0);
+  const rimOriginal = cupSrc.reduce((s, p) => s + rangeLength(p.outline, p.rim), 0);
+
+  if (!bedPieces.length && !cupSrc.length) return { cupResult: undefined, cupPieces: [] as CupPieceResult[], corsetOut: corset };
+
+  let scale: ReturnType<typeof cupScale> | undefined;
+  let targetSize: CupSize | undefined;
+  let bustDiff: number | undefined;
+  if (m.bodyBust && m.bodyUnderbust && m.bodyBust > m.bodyUnderbust) {
+    const s = sizeFromBody(m.bodyBust, m.bodyUnderbust);
+    targetSize = s.size;
+    bustDiff = s.diff;
+    scale = cupScale(m.cupOriginal, targetSize);
+  }
+
+  if (bedPieces.length && cupSrc.length && rimOriginal > 0 && Math.abs(rimOriginal - bedOriginal) > 0.2)
+    warnings.push(
+      `Original cup rim (${rimOriginal.toFixed(1)} cm) and cup bed (${bedOriginal.toFixed(1)} cm) differ by ${Math.abs(rimOriginal - bedOriginal).toFixed(1)} cm — check the marked ranges on the original pattern.`,
+    );
+
+  let targetLength = bedBefore;
+  if (m.cupMode === 'cupDrives' && cupSrc.length && rimOriginal > 0)
+    targetLength = (rimOriginal > 0 ? rimOriginal : bedOriginal) * (scale ? scale.rim : 1);
+  if (!cupSrc.length || rimOriginal <= 0) targetLength = bedBefore;
+
+  // reshape the cup bed so its length equals the target
+  let depth = 1;
+  let corsetOut = corset;
+  if (bedPieces.length && Math.abs(targetLength - bedBefore) > 1e-4) {
+    const bedIds = new Set(bedPieces.map((b) => b.piece.id));
+    const apply = (c: number) =>
+      corset.map((pr) => (pr.cupLine && bedIds.has(pr.piece.id) ? { ...pr, out: scaleRangeDepth(pr.out, pr.cupLine, c) } : pr));
+    const total = (c: number) => apply(c).reduce((s, pr) => s + (pr.cupLine && bedIds.has(pr.piece.id) ? rangeLength(pr.out, pr.cupLine) : 0), 0);
+    const res = bisect((c) => total(c) - targetLength, 0, 4);
+    depth = res.x;
+    if (!res.ok) warnings.push('The cup bed could not be reshaped to exactly match the cup rim; the closest possible shape is used.');
+    else if (depth > 1.6 || depth < 0.6)
+      warnings.push(`The cup bed curve had to be deepened/flattened strongly (×${depth.toFixed(2)}); consider adjusting the cup line by hand.`);
+    corsetOut = apply(depth).map((pr) => ({ ...pr, seams: seamsOf(pr.out, pr.corners) }));
+  }
+  const bedFinal = corsetOut.reduce((s, pr) => s + (pr.cupLine && bedPieces.some((b) => b.piece.id === pr.piece.id) ? rangeLength(pr.out, pr.cupLine) : 0), 0);
+
+  // scale cup pieces
+  let sx = 1,
+    sy = scale ? scale.depth : 1;
+  let cupPieces: CupPieceResult[] = cupSrc.map((p) => ({ piece: p, orig: p.outline, out: p.outline }));
+  if (cupSrc.length) {
+    const rimTarget = bedPieces.length ? bedFinal : rimOriginal * (scale ? scale.rim : 1);
+    if (rimOriginal > 0) {
+      const res = bisect(
+        (x) => cupSrc.reduce((s, p) => s + rangeLength(scaleCupPiece(p.outline, x, sy), p.rim), 0) - rimTarget,
+        0.2,
+        5,
+      );
+      sx = res.x;
+    } else {
+      sx = scale ? scale.rim : 1;
+      warnings.push('Mark the rim on the cup pieces so the cup can be matched to the cup bed.');
+    }
+    cupPieces = cupSrc.map((p) => ({ piece: p, orig: p.outline, out: scaleCupPiece(p.outline, sx, sy) }));
+  }
+  const rimFinal = cupPieces.reduce((s, c) => s + rangeLength(c.out, c.piece.rim), 0);
+
+  // cup seam pairs
+  const labels = new Map<string, { piece: string; orig: number; now: number }[]>();
+  for (const c of cupPieces)
+    for (const cs of c.piece.cupSeams ?? []) {
+      const arr = labels.get(cs.label) ?? [];
+      arr.push({ piece: c.piece.name, orig: rangeLength(c.orig, cs.range), now: rangeLength(c.out, cs.range) });
+      labels.set(cs.label, arr);
+    }
+  const cupSeams = [...labels.entries()].map(([label, lengths]) => ({ label, lengths }));
+  for (const s of cupSeams) {
+    if (s.lengths.length < 2) continue;
+    const now = s.lengths.map((l) => l.now);
+    const d = Math.max(...now) - Math.min(...now);
+    if (d > 0.15) warnings.push(`Cup seam "${s.label}" differs by ${(d * 10).toFixed(1)} mm after scaling.`);
+  }
+
+  // approximate distance between cup centres on the pattern (assembled along the waist line)
+  let apexSpanPattern: number | undefined;
+  if (bedPieces.length) {
+    let offset = 0,
+      best: { x: number; y: number } | null = null;
+    for (const pr of corsetOut) {
+      const w = pr.lines.find((l) => l.key === 'waist')!;
+      if (pr.cupLine && indexOfId(pr.out, pr.cupLine.from) >= 0) {
+        for (const id of forwardIds(pr.out, pr.cupLine.from, pr.cupLine.to)) {
+          const a = pr.out[indexOfId(pr.out, id)];
+          const X = offset + (a.x - w.L.x);
+          if (!best || a.y - w.L.y > best.y) best = { x: X, y: a.y - w.L.y };
+        }
+      }
+      offset += dist(w.L, w.R);
+    }
+    if (best) apexSpanPattern = 2 * best.x;
+  }
+  if (apexSpanPattern && m.apexSpan && Math.abs(apexSpanPattern - m.apexSpan) > 2)
+    warnings.push(
+      `Cup centres on the pattern are ≈${apexSpanPattern.toFixed(1)} cm apart but the measured apex distance is ${m.apexSpan.toFixed(1)} cm — consider moving the cup line.`,
+    );
+
+  const cupResult: CupReport = {
+    targetSize,
+    originalSize: m.cupOriginal,
+    bustDiff,
+    scale,
+    bedOriginal,
+    bedBeforeMatch: bedBefore,
+    bedFinal,
+    rimOriginal,
+    rimFinal,
+    targetLength,
+    bedDepthFactor: depth,
+    cupSx: sx,
+    cupSy: sy,
+    cupSeams,
+    apexSpanPattern,
+  };
+  return { cupResult, cupPieces, corsetOut };
+}

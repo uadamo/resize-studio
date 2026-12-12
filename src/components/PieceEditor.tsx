@@ -1,0 +1,886 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas } from './Canvas';
+import {
+  LINE_COLOR,
+  LINE_KEYS,
+  LINE_LABEL,
+  type Anchor,
+  type LineKey,
+  type Piece,
+  type Project,
+  type Range,
+} from '../model/types';
+import {
+  bbox,
+  closestOnOutline,
+  forwardIds,
+  guessCorners,
+  indexOfId,
+  newId,
+  openPathD,
+  pathD,
+  rangeLength,
+  seamPointAtY,
+  seamsOf,
+  splitSegment,
+} from '../engine/outline';
+import { add, dist, len, mul, norm, sub, type Vec } from '../engine/geom';
+import { compose, flipXAbout, rotationAbout, scaleAbout, transformPiece, withDefaults } from '../model/normalize';
+import { importSvg } from '../io/svgImport';
+import { defaultLines } from '../model/defaults';
+
+type Kind = 'corset' | 'cup';
+type Tool = 'select' | 'pen' | 'image' | 'calibrate' | 'measure' | 'hand';
+
+interface Props {
+  project: Project;
+  kind: Kind;
+  setProject: (p: Project) => void;
+  pushHistory: () => void;
+}
+
+type DragState =
+  | { k: 'anchor'; id: string; off: Vec }
+  | { k: 'hin' | 'hout'; id: string }
+  | { k: 'newHandle'; id: string }
+  | { k: 'lineL' | 'lineR' | 'lineBody'; key: LineKey; startY: number; orig: { yL: number; yR: number } }
+  | { k: 'image'; start: Vec; m: number[] };
+
+export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
+  const list = kind === 'corset' ? project.pieces : project.cupPieces;
+  const [selPiece, setSelPiece] = useState<string | null>(list[0]?.id ?? null);
+  const [selAnchor, setSelAnchor] = useState<string | null>(null);
+  const [tool, setTool] = useState<Tool>('select');
+  const [calib, setCalib] = useState<Vec[]>([]);
+  const drag = useRef<DragState | null>(null);
+  const fileImg = useRef<HTMLInputElement>(null);
+  const fileSvg = useRef<HTMLInputElement>(null);
+  const [svgTarget, setSvgTarget] = useState<'replace' | 'new'>('new');
+  const [dpi, setDpi] = useState(300);
+
+  useEffect(() => {
+    if (!list.find((p) => p.id === selPiece)) setSelPiece(list[0]?.id ?? null);
+  }, [list, selPiece]);
+
+  const rawPiece = list.find((p) => p.id === selPiece) ?? null;
+  const piece = useMemo(() => (rawPiece && kind === 'corset' ? withDefaults(rawPiece, project) : rawPiece), [rawPiece, kind, project]);
+  const pieceIndex = list.findIndex((p) => p.id === selPiece);
+
+  const setList = (next: Piece[]) => setProject(kind === 'corset' ? { ...project, pieces: next } : { ...project, cupPieces: next });
+  const updatePiece = (fn: (p: Piece) => Piece) => {
+    if (!piece) return;
+    setList(list.map((p) => (p.id === piece.id ? fn(p) : p)));
+  };
+  const commit = (fn: (p: Piece) => Piece) => {
+    pushHistory();
+    updatePiece(fn);
+  };
+
+  const addPiece = () => {
+    pushHistory();
+    const p: Piece = { id: newId('p'), name: kind === 'corset' ? `Piece ${list.length + 1}` : `Cup piece ${list.length + 1}`, outline: [], lines: {} };
+    setList([...list, p]);
+    setSelPiece(p.id);
+    setTool('pen');
+  };
+
+  // keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selAnchor && piece) {
+        e.preventDefault();
+        commit((p) => ({ ...p, outline: p.outline.filter((a) => a.id !== selAnchor) }));
+        setSelAnchor(null);
+      } else if (e.key === 's' && selAnchor) toggleSmooth(selAnchor);
+      else if (e.key === 'v') setTool('select');
+      else if (e.key === 'p') setTool('pen');
+      else if (e.key === 'm') setTool('measure');
+      else if (e.key === 'h') setTool('hand');
+      else if (e.key === 'Escape') {
+        setSelAnchor(null);
+        setCalib([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const toggleSmooth = (id: string) =>
+    commit((p) => ({
+      ...p,
+      outline: p.outline.map((a) => {
+        if (a.id !== id) return a;
+        if (a.smooth) return { ...a, smooth: false };
+        // make smooth: align handles along their average direction (create if absent)
+        const i = indexOfId(p.outline, id);
+        const n = p.outline.length;
+        const prev = p.outline[(i - 1 + n) % n],
+          next = p.outline[(i + 1) % n];
+        let dir = norm(sub(a.hout, a.hin));
+        if (len(dir) < 1e-9) dir = norm(sub(next, prev));
+        const li = len(a.hin) || dist(prev, a) / 3,
+          lo = len(a.hout) || dist(a, next) / 3;
+        return { ...a, smooth: true, hin: mul(dir, -li), hout: mul(dir, lo) };
+      }),
+    }));
+
+  // ---------- geometry helpers for display
+  const corners = kind !== 'corset' ? undefined : piece?.corners ?? (piece ? guessCorners(piece.outline) : undefined);
+  const seams = piece && corners && piece.outline.length >= 4 ? safe(() => seamsOf(piece.outline, corners)) : undefined;
+  const lineGeo = (key: LineKey) => {
+    if (!piece || !seams) return null;
+    const rl = piece.lines[key];
+    if (!rl) return null;
+    const L = seamPointAtY(piece.outline, seams.left, rl.yL);
+    const R = seamPointAtY(piece.outline, seams.right, rl.yR);
+    return { L, R };
+  };
+
+  const fit = useMemo(() => {
+    if (!piece) return null;
+    if (piece.outline.length >= 2) {
+      const b = bbox(piece.outline);
+      return { minX: b.minX - 3, minY: b.minY - 3, maxX: b.maxX + 3, maxY: b.maxY + 3 };
+    }
+    if (piece.image) {
+      const m = piece.image.m;
+      const pts = [
+        [0, 0],
+        [piece.image.w, 0],
+        [0, piece.image.h],
+        [piece.image.w, piece.image.h],
+      ].map(([x, y]) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] }));
+      return {
+        minX: Math.min(...pts.map((p) => p.x)),
+        maxX: Math.max(...pts.map((p) => p.x)),
+        minY: Math.min(...pts.map((p) => p.y)),
+        maxY: Math.max(...pts.map((p) => p.y)),
+      };
+    }
+    return { minX: -5, minY: -25, maxX: 15, maxY: 25 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [piece?.id, piece?.image?.src, piece && piece.outline.length >= 2]);
+
+  // ---------- pointer handling
+  const onDown = (p: Vec, e: React.PointerEvent, target: Element): boolean => {
+    if (!piece) return false;
+    const el = target.closest('[data-k]') as HTMLElement | SVGElement | null;
+    const k = el?.getAttribute('data-k');
+    const id = el?.getAttribute('data-id') ?? '';
+    if (tool === 'calibrate') {
+      const pts = [...calib, p];
+      if (pts.length < 2) {
+        setCalib(pts);
+        return false;
+      }
+      setCalib([]);
+      const measured = dist(pts[0], pts[1]);
+      const ans = prompt(`Measured ${measured.toFixed(2)} cm on screen. What is the real distance between these two points in cm?`);
+      const real = ans ? parseFloat(ans.replace(',', '.')) : NaN;
+      if (!(real > 0)) return false;
+      const k2 = real / measured;
+      const withOutline = piece.outline.length > 0 && confirm('Scale the traced outline together with the scan?');
+      commit((pc) => {
+        const m = scaleAbout(k2, pts[0]);
+        if (withOutline) return transformPiece(pc, m);
+        return pc.image ? { ...pc, image: { ...pc.image, m: compose(m, pc.image.m) } } : pc;
+      });
+      return false;
+    }
+    if (tool === 'image') {
+      if (!piece.image) return false;
+      pushHistory();
+      drag.current = { k: 'image', start: p, m: [...piece.image.m] };
+      return true;
+    }
+    if (tool === 'select' || tool === 'pen') {
+      if (k === 'anchor') {
+        setSelAnchor(id);
+        if (tool === 'pen' && e.altKey) {
+          toggleSmooth(id);
+          return false;
+        }
+        const a = piece.outline.find((x) => x.id === id)!;
+        pushHistory();
+        drag.current = { k: 'anchor', id, off: sub(a, p) };
+        return true;
+      }
+      if (k === 'hin' || k === 'hout') {
+        pushHistory();
+        drag.current = { k, id };
+        return true;
+      }
+      if (k === 'lineL' || k === 'lineR' || k === 'lineBody') {
+        const key = el!.getAttribute('data-key') as LineKey;
+        const rl = piece.lines[key]!;
+        pushHistory();
+        drag.current = { k, key, startY: p.y, orig: { ...rl } };
+        return true;
+      }
+    }
+    if (tool === 'pen') {
+      if (k === 'seg' && piece.outline.length >= 2) {
+        const hit = closestOnOutline(piece.outline, p);
+        const nid = newId();
+        commit((pc) => ({ ...pc, outline: splitSegment(pc.outline, hit.seg, hit.t, nid, true) }));
+        setSelAnchor(nid);
+        return false;
+      }
+      // add a new anchor after the selected one (or at the end)
+      const nid = newId();
+      const a: Anchor = { id: nid, x: p.x, y: p.y, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false };
+      pushHistory();
+      updatePiece((pc) => {
+        const o = pc.outline.slice();
+        const i = selAnchor ? indexOfId(o, selAnchor) : -1;
+        if (i >= 0) o.splice(i + 1, 0, a);
+        else o.push(a);
+        return { ...pc, outline: o };
+      });
+      setSelAnchor(nid);
+      drag.current = { k: 'newHandle', id: nid };
+      return true;
+    }
+    if (tool === 'select') setSelAnchor(null);
+    return false;
+  };
+
+  const onMove = (p: Vec) => {
+    const d = drag.current;
+    if (!d || !piece) return;
+    if (d.k === 'anchor') {
+      const np = add(p, d.off);
+      updatePiece((pc) => ({ ...pc, outline: pc.outline.map((a) => (a.id === d.id ? { ...a, x: np.x, y: np.y } : a)) }));
+    } else if (d.k === 'hin' || d.k === 'hout') {
+      updatePiece((pc) => ({
+        ...pc,
+        outline: pc.outline.map((a) => {
+          if (a.id !== d.id) return a;
+          const h = sub(p, a);
+          const other = d.k === 'hin' ? 'hout' : 'hin';
+          const res = { ...a, [d.k]: h };
+          if (a.smooth) res[other] = mul(norm(h), -len(a[other]) || -len(h));
+          return res;
+        }),
+      }));
+    } else if (d.k === 'newHandle') {
+      updatePiece((pc) => ({
+        ...pc,
+        outline: pc.outline.map((a) => {
+          if (a.id !== d.id) return a;
+          const h = sub(p, a);
+          if (len(h) < 0.15) return { ...a, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false };
+          return { ...a, hout: h, hin: mul(h, -1), smooth: true };
+        }),
+      }));
+    } else if (d.k === 'lineL' || d.k === 'lineR' || d.k === 'lineBody') {
+      const dy = p.y - d.startY;
+      const v = { ...d.orig };
+      if (d.k !== 'lineR') v.yL = d.orig.yL + dy;
+      if (d.k !== 'lineL') v.yR = d.orig.yR + dy;
+      updatePiece((pc) => ({ ...pc, lines: { ...pc.lines, [d.key]: v } }));
+    } else if (d.k === 'image') {
+      const dx = p.x - d.start.x,
+        dy = p.y - d.start.y;
+      updatePiece((pc) =>
+        pc.image ? { ...pc, image: { ...pc.image, m: [d.m[0], d.m[1], d.m[2], d.m[3], d.m[4] + dx, d.m[5] + dy] } } : pc,
+      );
+    }
+  };
+  const onUp = () => {
+    drag.current = null;
+  };
+
+  // ---------- file handling
+  const onImage = async (f: File) => {
+    const src = await new Promise<string>((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result as string);
+      r.onerror = rej;
+      r.readAsDataURL(f);
+    });
+    const img = new Image();
+    await new Promise((res, rej) => {
+      img.onload = res;
+      img.onerror = rej;
+      img.src = src;
+    });
+    const k = 2.54 / dpi;
+    commit((pc) => ({ ...pc, image: { src, w: img.naturalWidth, h: img.naturalHeight, m: [k, 0, 0, k, 0, 0], opacity: 0.6 } }));
+  };
+  const onSvg = async (f: File) => {
+    const text = await f.text();
+    let shapes;
+    try {
+      shapes = importSvg(text);
+    } catch (err) {
+      alert(String(err));
+      return;
+    }
+    if (!shapes.length) {
+      alert('No closed shapes found in this SVG.');
+      return;
+    }
+    pushHistory();
+    if (svgTarget === 'replace' && piece) {
+      const biggest = shapes.reduce((a, b) => (span(b.outline) > span(a.outline) ? b : a));
+      updatePiece((pc) => ({ ...pc, outline: biggest.outline, corners: undefined, lines: {}, cupLine: undefined, rim: undefined }));
+    } else {
+      const added: Piece[] = shapes.map((s, i) => ({
+        id: newId('p'),
+        name: s.name || `Imported ${i + 1}`,
+        outline: s.outline,
+        lines: {},
+      }));
+      setList([...list, ...added]);
+      setSelPiece(added[0].id);
+    }
+  };
+
+  const transform = (kindT: 'rot90' | 'rot-90' | 'rot1' | 'rot-1' | 'flip') => {
+    if (!piece) return;
+    const b = piece.outline.length ? bbox(piece.outline) : { minX: 0, maxX: 10, minY: 0, maxY: 10 };
+    const c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+    commit((pc) => {
+      if (kindT === 'flip') {
+        const t = transformPiece(pc, flipXAbout(c.x));
+        const lines: Piece['lines'] = {};
+        const eff = withDefaults(pc, project);
+        for (const k of LINE_KEYS) if (eff.lines[k]) lines[k] = { yL: eff.lines[k]!.yR, yR: eff.lines[k]!.yL };
+        const co = eff.corners;
+        return { ...t, lines, corners: co ? { tl: co.tr, tr: co.tl, bl: co.br, br: co.bl } : undefined };
+      }
+      const deg = kindT === 'rot90' ? 90 : kindT === 'rot-90' ? -90 : kindT === 'rot1' ? 0.5 : -0.5;
+      const t = transformPiece(pc, rotationAbout(deg, c));
+      if (Math.abs(deg) === 90) return { ...t, corners: undefined, lines: defaultLines(t.outline, project.m.upperHipOffset) };
+      return t;
+    });
+  };
+
+  const setRange = (field: 'cupLine' | 'rim', end: 'from' | 'to') => {
+    if (!selAnchor) return;
+    commit((pc) => {
+      const cur = pc[field];
+      const r: Range = { from: cur?.from ?? selAnchor, to: cur?.to ?? selAnchor };
+      r[end] = selAnchor;
+      return { ...pc, [field]: r };
+    });
+  };
+
+  // ---------- render
+  const sel = piece?.outline.find((a) => a.id === selAnchor);
+  const enabledKeys = LINE_KEYS.filter((k) => project.enabledLines[k]);
+
+  return (
+    <div className="editor">
+      <aside className="piece-list">
+        <h3>{kind === 'corset' ? 'Corset pieces (one half, CF → CB)' : 'Cup pieces (one cup)'}</h3>
+        <ol>
+          {list.map((p, i) => (
+            <li key={p.id} className={p.id === selPiece ? 'active' : ''} onClick={() => setSelPiece(p.id)}>
+              <span>{p.name}</span>
+              <span className="row-btns">
+                {kind === 'corset' && (
+                  <>
+                    <button
+                      className="icon"
+                      title="Move toward centre front"
+                      disabled={i === 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        pushHistory();
+                        const n = list.slice();
+                        [n[i - 1], n[i]] = [n[i], n[i - 1]];
+                        setList(n);
+                      }}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      className="icon"
+                      title="Move toward centre back"
+                      disabled={i === list.length - 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        pushHistory();
+                        const n = list.slice();
+                        [n[i + 1], n[i]] = [n[i], n[i + 1]];
+                        setList(n);
+                      }}
+                    >
+                      ↓
+                    </button>
+                  </>
+                )}
+                <button
+                  className="icon"
+                  title="Delete piece"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!confirm(`Delete ${p.name}?`)) return;
+                    pushHistory();
+                    setList(list.filter((x) => x.id !== p.id));
+                  }}
+                >
+                  ✕
+                </button>
+              </span>
+            </li>
+          ))}
+        </ol>
+        <button onClick={addPiece}>+ New piece</button>
+        <div className="svg-import">
+          <button onClick={() => fileSvg.current?.click()}>Import SVG…</button>
+          <select value={svgTarget} onChange={(e) => setSvgTarget(e.target.value as 'replace' | 'new')}>
+            <option value="new">each shape → new piece</option>
+            <option value="replace">replace selected outline</option>
+          </select>
+          <input ref={fileSvg} type="file" accept=".svg,image/svg+xml" hidden onChange={(e) => e.target.files?.[0] && onSvg(e.target.files[0])} />
+        </div>
+        <p className="hint">
+          {kind === 'corset'
+            ? 'Orient every piece with the top up and the centre-front side on the left. Pieces are listed from centre front to centre back.'
+            : 'Orient every cup piece with the rim (edge sewn to the corset) at the bottom.'}
+        </p>
+      </aside>
+
+      <section className="stage">
+        <div className="toolbar">
+          {(
+            [
+              ['select', 'Select / move (V)'],
+              ['pen', 'Pen: add points (P)'],
+              ['image', 'Move scan'],
+              ['calibrate', 'Calibrate scale'],
+              ['measure', 'Measure (M)'],
+              ['hand', 'Pan (H / space)'],
+            ] as [Tool, string][]
+          ).map(([t, label]) => (
+            <button key={t} className={tool === t ? 'on' : ''} onClick={() => (setTool(t), setCalib([]))}>
+              {label}
+            </button>
+          ))}
+          <span className="sep" />
+          <button onClick={() => transform('rot-90')} title="Rotate piece 90° left">⟲ 90°</button>
+          <button onClick={() => transform('rot90')} title="Rotate piece 90° right">⟳ 90°</button>
+          <button onClick={() => transform('rot-1')} title="Rotate 0.5° left">⟲ ½°</button>
+          <button onClick={() => transform('rot1')} title="Rotate 0.5° right">⟳ ½°</button>
+          <button onClick={() => transform('flip')} title="Mirror left/right">⇋ Mirror</button>
+        </div>
+        <div className="tool-help">{toolHelp(tool, calib.length)}</div>
+        {piece ? (
+          <Canvas
+            fit={fit}
+            fitKey={piece.id + (piece.outline.length >= 2 ? 'o' : '') + (piece.image ? 'i' : '')}
+            onDown={onDown}
+            onMove={onMove}
+            onUp={onUp}
+            measure={tool === 'measure'}
+            cursor={tool === 'hand' ? 'grab' : tool === 'pen' || tool === 'calibrate' ? 'crosshair' : tool === 'image' ? 'move' : 'default'}
+          >
+            {(view) => {
+              const r = 4.5 / view.s;
+              return (
+                <g>
+                  {piece.image && (
+                    <image
+                      href={piece.image.src}
+                      width={piece.image.w}
+                      height={piece.image.h}
+                      transform={`matrix(${piece.image.m.join(' ')})`}
+                      opacity={piece.image.opacity}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  )}
+                  {piece.outline.length >= 2 && (
+                    <>
+                      <path d={pathD(piece.outline)} className="outline" vectorEffect="non-scaling-stroke" />
+                      <path d={pathD(piece.outline)} className="hit" data-k="seg" strokeWidth={10 / view.s} />
+                    </>
+                  )}
+                  {kind === 'corset' && piece.cupLine && piece.outline.length > 2 && (
+                    <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.cupLine.from, piece.cupLine.to))} className="range cup" vectorEffect="non-scaling-stroke" />
+                  )}
+                  {kind === 'cup' && piece.rim && (
+                    <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.rim.from, piece.rim.to))} className="range cup" vectorEffect="non-scaling-stroke" />
+                  )}
+                  {kind === 'cup' &&
+                    piece.cupSeams?.map((s, i) => (
+                      <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, s.range.from, s.range.to))} className="range cupseam" vectorEffect="non-scaling-stroke" />
+                    ))}
+                  {kind === 'corset' &&
+                    enabledKeys.map((key) => {
+                      const g = lineGeo(key);
+                      if (!g) return null;
+                      const col = LINE_COLOR[key];
+                      const ghost = g.L.ghost || g.R.ghost;
+                      return (
+                        <g key={key}>
+                          {g.L.ghost && corners && <GhostExt from={pieceTopOrBottom(piece, corners, 'L', g.L.pt)} to={g.L.pt} />}
+                          {g.R.ghost && corners && <GhostExt from={pieceTopOrBottom(piece, corners, 'R', g.R.pt)} to={g.R.pt} />}
+                          <line
+                            x1={g.L.pt.x}
+                            y1={g.L.pt.y}
+                            x2={g.R.pt.x}
+                            y2={g.R.pt.y}
+                            stroke={col}
+                            strokeWidth={2}
+                            strokeDasharray={ghost ? '6 4' : undefined}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <line
+                            x1={g.L.pt.x}
+                            y1={g.L.pt.y}
+                            x2={g.R.pt.x}
+                            y2={g.R.pt.y}
+                            className="hit"
+                            strokeWidth={8 / view.s}
+                            data-k="lineBody"
+                            data-key={key}
+                            style={{ cursor: 'ns-resize' }}
+                          />
+                          <text x={g.R.pt.x + 6 / view.s} y={g.R.pt.y + 4 / view.s} fontSize={11 / view.s} fill={col}>
+                            {LINE_LABEL[key]} {dist(g.L.pt, g.R.pt).toFixed(1)}
+                            {ghost ? ' (ghost)' : ''}
+                          </text>
+                          {(['L', 'R'] as const).map((s) => (
+                            <rect
+                              key={s}
+                              x={g[s].pt.x - r}
+                              y={g[s].pt.y - r}
+                              width={2 * r}
+                              height={2 * r}
+                              fill={g[s].ghost ? '#fff' : col}
+                              stroke={col}
+                              strokeWidth={1.5}
+                              vectorEffect="non-scaling-stroke"
+                              data-k={s === 'L' ? 'lineL' : 'lineR'}
+                              data-key={key}
+                              style={{ cursor: 'ns-resize' }}
+                            />
+                          ))}
+                        </g>
+                      );
+                    })}
+                  {corners &&
+                    (['tl', 'tr', 'bl', 'br'] as const).map((c) => {
+                      const a = piece.outline.find((x) => x.id === corners[c]);
+                      if (!a) return null;
+                      return (
+                        <text key={c} x={a.x + (c[1] === 'l' ? -14 : 5) / view.s} y={a.y + (c[0] === 't' ? -6 : 14) / view.s} fontSize={10 / view.s} className="corner-label">
+                          {c.toUpperCase()}
+                        </text>
+                      );
+                    })}
+                  {piece.outline.map((a, i) => {
+                    const isSel = a.id === selAnchor;
+                    const n = piece.outline.length;
+                    const near =
+                      selAnchor &&
+                      (piece.outline[(i + 1) % n].id === selAnchor || piece.outline[(i - 1 + n) % n].id === selAnchor);
+                    return (
+                      <g key={a.id}>
+                        {(isSel || near) &&
+                          (['hin', 'hout'] as const).map((h) =>
+                            len(a[h]) > 1e-9 ? (
+                              <g key={h}>
+                                <line x1={a.x} y1={a.y} x2={a.x + a[h].x} y2={a.y + a[h].y} className="handle-line" vectorEffect="non-scaling-stroke" />
+                                <circle cx={a.x + a[h].x} cy={a.y + a[h].y} r={r * 0.8} className="handle" data-k={h} data-id={a.id} vectorEffect="non-scaling-stroke" />
+                              </g>
+                            ) : null,
+                          )}
+                        {a.smooth ? (
+                          <circle cx={a.x} cy={a.y} r={r} className={'anchor' + (isSel ? ' sel' : '')} data-k="anchor" data-id={a.id} vectorEffect="non-scaling-stroke" />
+                        ) : (
+                          <rect x={a.x - r} y={a.y - r} width={2 * r} height={2 * r} className={'anchor' + (isSel ? ' sel' : '')} data-k="anchor" data-id={a.id} vectorEffect="non-scaling-stroke" />
+                        )}
+                      </g>
+                    );
+                  })}
+                  {calib.map((c, i) => (
+                    <circle key={i} cx={c.x} cy={c.y} r={r} fill="#f59e0b" />
+                  ))}
+                </g>
+              );
+            }}
+          </Canvas>
+        ) : (
+          <div className="empty">
+            <p>No piece selected.</p>
+            <button onClick={addPiece}>+ New piece</button>
+          </div>
+        )}
+      </section>
+
+      {piece && (
+        <aside className="props">
+          <label>
+            Name <input value={piece.name} onChange={(e) => updatePiece((p) => ({ ...p, name: e.target.value }))} />
+          </label>
+          {kind === 'corset' && (
+            <p className="muted">
+              Position {pieceIndex + 1} of {list.length}
+              {pieceIndex === 0 ? ' — left edge is centre front' : ''}
+              {pieceIndex === list.length - 1 ? ' — right edge is centre back' : ''}
+            </p>
+          )}
+
+          <h4>Scan</h4>
+          <div className="row">
+            <label>
+              Scan DPI <input type="number" value={dpi} onChange={(e) => setDpi(+e.target.value || 300)} style={{ width: 70 }} />
+            </label>
+            <button onClick={() => fileImg.current?.click()}>{piece.image ? 'Replace scan…' : 'Load scan…'}</button>
+            <input ref={fileImg} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onImage(e.target.files[0])} />
+          </div>
+          {piece.image && (
+            <>
+              <label>
+                Opacity
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={piece.image.opacity}
+                  onChange={(e) => updatePiece((p) => (p.image ? { ...p, image: { ...p.image, opacity: +e.target.value } } : p))}
+                />
+              </label>
+              <div className="row">
+                <button onClick={() => setTool('calibrate')}>Calibrate (2 clicks)</button>
+                <button onClick={() => commit((p) => ({ ...p, image: undefined }))}>Remove scan</button>
+              </div>
+            </>
+          )}
+
+          <h4>Outline</h4>
+          <p className="muted">
+            {piece.outline.length} points · <kbd>S</kbd> toggles smooth/corner · <kbd>Del</kbd> deletes
+          </p>
+          {sel && (
+            <div className="sel-box">
+              <div className="row">
+                <label>
+                  x <NumIn v={sel.x} on={(v) => commit((p) => ({ ...p, outline: p.outline.map((a) => (a.id === sel.id ? { ...a, x: v } : a)) }))} />
+                </label>
+                <label>
+                  y <NumIn v={sel.y} on={(v) => commit((p) => ({ ...p, outline: p.outline.map((a) => (a.id === sel.id ? { ...a, y: v } : a)) }))} />
+                </label>
+              </div>
+              <div className="row">
+                <button onClick={() => toggleSmooth(sel.id)}>{sel.smooth ? 'Make corner' : 'Make smooth'}</button>
+                <button
+                  onClick={() =>
+                    commit((p) => ({ ...p, outline: p.outline.map((a) => (a.id === sel.id ? { ...a, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false } : a)) }))
+                  }
+                >
+                  Straighten
+                </button>
+              </div>
+              {kind === 'corset' && (
+                <div className="row wrap">
+                  <span className="muted">Set as corner:</span>
+                  {(['tl', 'tr', 'bl', 'br'] as const).map((c) => (
+                    <button
+                      key={c}
+                      className={corners?.[c] === sel.id ? 'on' : ''}
+                      onClick={() => commit((p) => ({ ...p, corners: { ...(corners ?? { tl: '', tr: '', bl: '', br: '' }), [c]: sel.id } }))}
+                    >
+                      {c.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="row wrap">
+                <span className="muted">{kind === 'corset' ? 'Cup line:' : 'Rim:'}</span>
+                <button onClick={() => setRange(kind === 'corset' ? 'cupLine' : 'rim', 'from')}>Start here</button>
+                <button onClick={() => setRange(kind === 'corset' ? 'cupLine' : 'rim', 'to')}>End here</button>
+              </div>
+            </div>
+          )}
+          {!sel && <p className="muted">Select a point to edit it, set corners or mark the {kind === 'corset' ? 'cup line' : 'rim'}.</p>}
+          {kind === 'corset' && (
+            <button onClick={() => commit((p) => ({ ...p, corners: guessCorners(p.outline) }))}>Guess corners</button>
+          )}
+
+          {kind === 'corset' && (
+            <>
+              <h4>Reference lines</h4>
+              <p className="muted">Drag a line (or its end squares) on the canvas. Hollow squares are ghost points beyond the piece.</p>
+              <table className="mini">
+                <thead>
+                  <tr>
+                    <th />
+                    <th>y left</th>
+                    <th>y right</th>
+                    <th>length</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {enabledKeys.map((k) => {
+                    const g = lineGeo(k);
+                    const rl = piece.lines[k];
+                    return (
+                      <tr key={k}>
+                        <td style={{ color: LINE_COLOR[k] }}>{LINE_LABEL[k]}</td>
+                        <td>
+                          <NumIn v={rl?.yL ?? 0} on={(v) => commit((p) => ({ ...p, lines: { ...p.lines, [k]: { yL: v, yR: rl?.yR ?? v } } }))} />
+                        </td>
+                        <td>
+                          <NumIn v={rl?.yR ?? 0} on={(v) => commit((p) => ({ ...p, lines: { ...p.lines, [k]: { yR: v, yL: rl?.yL ?? v } } }))} />
+                        </td>
+                        <td>{g ? dist(g.L.pt, g.R.pt).toFixed(2) : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <button onClick={() => commit((p) => ({ ...p, lines: defaultLines(p.outline, project.m.upperHipOffset) }))}>Reset lines</button>
+
+              <h4>Cup line</h4>
+              {piece.cupLine ? (
+                <>
+                  <p>
+                    Length <b>{rangeLength(piece.outline, piece.cupLine).toFixed(2)} cm</b>
+                  </p>
+                  <div className="row">
+                    <button onClick={() => commit((p) => ({ ...p, cupLine: p.cupLine && { from: p.cupLine.to, to: p.cupLine.from } }))}>Other way round</button>
+                    <button onClick={() => commit((p) => ({ ...p, cupLine: undefined }))}>Clear</button>
+                  </div>
+                </>
+              ) : (
+                <p className="muted">None. Select a point, then "Start here" / "End here".</p>
+              )}
+            </>
+          )}
+
+          {kind === 'cup' && (
+            <>
+              <h4>Rim</h4>
+              {piece.rim ? (
+                <>
+                  <p>
+                    Length <b>{rangeLength(piece.outline, piece.rim).toFixed(2)} cm</b>
+                  </p>
+                  <div className="row">
+                    <button onClick={() => commit((p) => ({ ...p, rim: p.rim && { from: p.rim.to, to: p.rim.from } }))}>Other way round</button>
+                    <button onClick={() => commit((p) => ({ ...p, rim: undefined }))}>Clear</button>
+                  </div>
+                </>
+              ) : (
+                <p className="muted">Not marked. Select a point, then "Start here" / "End here".</p>
+              )}
+              <h4>Cup seams</h4>
+              <p className="muted">Mark edges that are sewn together; give matching edges the same label to check their lengths.</p>
+              {(piece.cupSeams ?? []).map((s, i) => (
+                <div className="row" key={i}>
+                  <input
+                    value={s.label}
+                    style={{ width: 90 }}
+                    onChange={(e) =>
+                      updatePiece((p) => ({ ...p, cupSeams: p.cupSeams!.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) }))
+                    }
+                  />
+                  <span>{rangeLength(piece.outline, s.range).toFixed(2)} cm</span>
+                  <button className="icon" title="Other way round" onClick={() => commit((p) => ({ ...p, cupSeams: p.cupSeams!.map((x, j) => (j === i ? { ...x, range: { from: x.range.to, to: x.range.from } } : x)) }))}>
+                    ⇄
+                  </button>
+                  <button className="icon" onClick={() => commit((p) => ({ ...p, cupSeams: p.cupSeams!.filter((_, j) => j !== i) }))}>
+                    ✕
+                  </button>
+                </div>
+              ))}
+              <CupSeamAdder
+                outline={piece.outline}
+                selAnchor={selAnchor}
+                onAdd={(label, range) => commit((p) => ({ ...p, cupSeams: [...(p.cupSeams ?? []), { label, range }] }))}
+              />
+            </>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+function CupSeamAdder({ selAnchor, onAdd }: { outline: Anchor[]; selAnchor: string | null; onAdd: (label: string, r: Range) => void }) {
+  const [from, setFrom] = useState<string | null>(null);
+  const [label, setLabel] = useState('A');
+  return (
+    <div className="row wrap">
+      <input value={label} onChange={(e) => setLabel(e.target.value)} style={{ width: 50 }} title="Seam label" />
+      <button disabled={!selAnchor} onClick={() => setFrom(selAnchor)}>
+        {from ? 'Start ✓' : 'Start at selected'}
+      </button>
+      <button
+        disabled={!selAnchor || !from || selAnchor === from}
+        onClick={() => {
+          onAdd(label, { from: from!, to: selAnchor! });
+          setFrom(null);
+        }}
+      >
+        End at selected
+      </button>
+    </div>
+  );
+}
+
+function GhostExt({ from, to }: { from: Vec | null; to: Vec }) {
+  if (!from) return null;
+  return <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} className="ghost-ext" vectorEffect="non-scaling-stroke" />;
+}
+
+function pieceTopOrBottom(piece: Piece, c: NonNullable<Piece['corners']>, side: 'L' | 'R', pt: Vec): Vec | null {
+  const ids = side === 'L' ? [c.tl, c.bl] : [c.tr, c.br];
+  const as = ids.map((id) => piece.outline.find((a) => a.id === id)).filter(Boolean) as Anchor[];
+  if (!as.length) return null;
+  return as.reduce((a, b) => (Math.abs(b.y - pt.y) < Math.abs(a.y - pt.y) ? b : a));
+}
+
+function NumIn({ v, on }: { v: number; on: (v: number) => void }) {
+  const [s, setS] = useState(v.toFixed(2));
+  useEffect(() => setS(v.toFixed(2)), [v]);
+  return (
+    <input
+      className="num"
+      value={s}
+      onChange={(e) => setS(e.target.value)}
+      onBlur={() => {
+        const x = parseFloat(s.replace(',', '.'));
+        if (Number.isFinite(x) && Math.abs(x - v) > 1e-9) on(x);
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+    />
+  );
+}
+
+function toolHelp(t: Tool, n: number) {
+  switch (t) {
+    case 'select':
+      return 'Drag points, handles and reference lines. Scroll to zoom, right/middle-drag or hold space to pan.';
+    case 'pen':
+      return 'Click to add a corner point after the selected point; click-drag to add a smooth point with handles. Click on the outline to insert a point. Alt-click a point toggles smooth.';
+    case 'image':
+      return 'Drag to move the scan underneath the outline.';
+    case 'calibrate':
+      return n === 0 ? 'Click the first of two points with a known distance (e.g. ruler marks on the scan).' : 'Click the second point.';
+    case 'measure':
+      return 'Drag to measure a distance in cm.';
+    case 'hand':
+      return 'Drag to pan.';
+  }
+}
+
+function safe<T>(f: () => T): T | undefined {
+  try {
+    return f();
+  } catch {
+    return undefined;
+  }
+}
+
+function span(o: Anchor[]) {
+  const b = bbox(o);
+  return (b.maxX - b.minX) * (b.maxY - b.minY);
+}
