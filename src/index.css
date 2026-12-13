@@ -639,3 +639,9 @@ details summary {
 .view3d-canvas { height: min(72vh, 760px); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .view3d-info { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .view3d-girth { display: flex; flex-wrap: wrap; gap: 14px; font-weight: 600; }
+.view3d-assembly { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; }
+.view3d-assembly .bad { color: var(--bad); flex-basis: 100%; }
+.directed-edge .edge-start { fill: #1f2328; }
+.directed-edge .edge-arrow { fill: none; stroke: #1f2328; stroke-width: 1.5; }
+.directed-edge .edge-label { fill: #0369a1; font-weight: 600; pointer-events: none; }
+.directed-edge polyline.range { fill: none; }

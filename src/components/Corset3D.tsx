@@ -27,13 +27,11 @@ const lineObj = (pts: V3[], color: string, mirror: boolean) =>
   new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
 
 const COMMON_COLORS = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb', '#be123c'];
-const lineColor = (a: { commonLines: { label: string }[] }, label: string) => COMMON_COLORS[[...new Set(a.commonLines.map((l) => l.label))].indexOf(label) % COMMON_COLORS.length];
+const lineColor = (a: { cupInfo?: { lines: { label: string }[] } }, label: string) => COMMON_COLORS[Math.max(0, (a.cupInfo?.lines ?? []).findIndex((l) => l.label === label)) % COMMON_COLORS.length];
 
 const CUP_FABRIC = ['#f1dcd2', '#e6cabd', '#f6e8e1', '#dcbcad'];
 
-export default function Corset3D({ project, setProject, result, error }: Props) {
-  // lower cup pieces run from the side to centre front unless switched off
-  const cupSwap = project.cupSwap ?? true;
+export default function Corset3D({ project, result, error }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [depth, setDepth] = useState(0.78);
   const [both, setBoth] = useState(true);
@@ -51,12 +49,12 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
   const asm = useMemo(() => {
     if (!result) return null;
     try {
-      return assemble(result, { depthRatio: depth, gap, cupSwap });
+      return assemble(result, { depthRatio: depth, gap });
     } catch (e) {
       console.error(e);
       return null;
     }
-  }, [result, depth, gap, cupSwap]);
+  }, [result, depth, gap]);
 
   // set up three.js once
   useEffect(() => {
@@ -133,10 +131,15 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
       if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror));
       if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror));
       if (showCup && asm.cupPieces.length) {
-        g.add(new THREE.Mesh(geometry(asm.cup!.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false })));
+        // the breast is see-through and drawn first; the cup pieces are drawn over it so it never shows through them
+        const breast = new THREE.Mesh(geometry(asm.cup!.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false }));
+        breast.renderOrder = 1;
+        g.add(breast);
         asm.cupPieces.forEach((cp, i) => {
-          const mat = new THREE.MeshStandardMaterial({ color: CUP_FABRIC[i % CUP_FABRIC.length], roughness: 0.8, side: THREE.DoubleSide, wireframe: wire });
-          g.add(new THREE.Mesh(geometry(cp.mesh, mirror), mat));
+          const mat = new THREE.MeshStandardMaterial({ color: CUP_FABRIC[i % CUP_FABRIC.length], roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 1 });
+          const mesh = new THREE.Mesh(geometry(cp.mesh, mirror), mat);
+          mesh.renderOrder = 2;
+          g.add(mesh);
           g.add(lineObj(cp.outline, '#5b4a42', mirror));
         });
         asm.commonLines.forEach((l) => l.pts.length > 1 && g.add(lineObj(l.pts, lineColor(asm, l.label), mirror)));
@@ -174,7 +177,7 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
     }
   }, [asm, both, showLines, showCup, wire]);
 
-  const cfCup = asm && asm.cupPieces.filter((c) => c.role === 'lower').length > 1 ? asm.cfPiece : undefined;
+
 
   const resetView = () => {
     if (view.current) view.current.framed = false;
@@ -200,18 +203,28 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
         <label>
           <input type="checkbox" checked={wire} onChange={(e) => setWire(e.target.checked)} /> Wireframe
         </label>
-        {cfCup && (
-          <span>
-            Cup piece at centre front: <b>{cfCup}</b>{' '}
-            <button onClick={() => setProject({ ...project, cupSwap: !cupSwap })} title="Switch which lower cup piece sits at centre front">
-              Switch inner / outer
-            </button>
-          </span>
-        )}
+
         <button onClick={resetView}>Reset view</button>
       </div>
       {error && <div className="warn">{error}</div>}
       <div className="view3d-canvas" ref={host} />
+      {asm?.cupInfo && (asm.cupInfo.rimOrder.length > 0 || asm.cupInfo.lines.length > 0) && (
+        <div className="view3d-assembly">
+          <b>Cup assembly</b>
+          {asm.cupInfo.rimOrder.length > 0 && <span>Rim from centre front: {asm.cupInfo.rimOrder.join(' → ')}</span>}
+          {asm.cupInfo.lines.map((l) => (
+            <span key={l.label} style={{ color: lineColor(asm, l.label) }}>
+              {l.label}: {l.a.join(' + ')} ↔ {l.b.length ? l.b.join(' + ') : '—'}
+              {!l.resolved && ' (guessed)'}
+            </span>
+          ))}
+          {asm.cupInfo.notes.map((n, i) => (
+            <span key={i} className="bad">
+              {n}
+            </span>
+          ))}
+        </div>
+      )}
       {asm && (
         <div className="view3d-info">
           <span>

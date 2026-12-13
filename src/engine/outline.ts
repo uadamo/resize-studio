@@ -60,8 +60,23 @@ export function forwardIds(o: Anchor[], from: string, to: string): string[] {
 
 export function rangeLength(o: Anchor[], r: Range | undefined): number {
   if (!r) return 0;
-  return forwardSegs(o, r.from, r.to).reduce((s, i) => s + lengthC(segment(o, i)), 0);
+  return (r.back ? forwardSegs(o, r.to, r.from) : forwardSegs(o, r.from, r.to)).reduce((s, i) => s + lengthC(segment(o, i)), 0);
 }
+
+/** Anchor ids of a range, in its own direction (from its start to its end). */
+export function rangeIds(o: Anchor[], r: Range): string[] {
+  return r.back ? forwardIds(o, r.to, r.from).reverse() : forwardIds(o, r.from, r.to);
+}
+
+/** The range from `from` to `to` going the shorter way round the outline. */
+export function shortRange(o: Anchor[], from: string, to: string): Range {
+  const f = rangeLength(o, { from, to }),
+    b = rangeLength(o, { from: to, to: from });
+  return b < f ? { from, to, back: true } : { from, to };
+}
+
+/** The same edge, the other way round. */
+export const reverseRange = (r: Range): Range => ({ from: r.to, to: r.from, ...(r.back ? {} : { back: true }) });
 
 /** All rim edges of a cup piece: the main rim plus any extra rim parts. */
 export function rimRanges(p: Piece): Range[] {

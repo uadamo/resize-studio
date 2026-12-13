@@ -7,8 +7,8 @@ import type { Anchor, ExportOpts } from '../model/types';
 /** A piece placed for printing: its geometry, already moved to its place. */
 export type LaidPiece = PieceGeo;
 
-export function rangePolyline(o: Anchor[], from: string, to: string): Vec[] {
-  const ids = forwardIds(o, from, to);
+export function rangePolyline(o: Anchor[], from: string, to: string, back = false): Vec[] {
+  const ids = back ? forwardIds(o, to, from).reverse() : forwardIds(o, from, to);
   const pts: Vec[] = [];
   for (let k = 0; k < ids.length - 1; k++) {
     const c = cubicBetween(o, ids[k], ids[k + 1]);

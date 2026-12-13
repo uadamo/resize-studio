@@ -2,66 +2,88 @@ import { describe, expect, it } from 'vitest';
 import { demoProject } from '../../model/defaults';
 import { solve } from '../solve';
 import { assemble, type V3 } from '../assemble3d';
+import { cupTopology } from '../../model/cupTopology';
+import { shortRange } from '../outline';
 import type { Anchor, Piece } from '../../model/types';
 
 const poly = (pfx: string, pts: [number, number][]): Anchor[] =>
   pts.map(([x, y], i) => ({ id: `${pfx}${i}`, x, y, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false }));
 
-function threePieceCup(): Piece[] {
-  // two lower pieces (rim at the bottom, middle seam on top) and an upper piece whose bottom edge is the middle seam
-  // the inner piece's right edge is sewn to the outer piece's left edge ("side seam")
-  const lower = (id: string, name: string, side: { from: string; to: string }): Piece => ({
-    id,
-    name,
-    lines: {},
-    outline: poly(id, [[0, -1], [4.5, 0], [9, -1], [8, -6], [1, -6]]),
-    rim: { from: `${id}0`, to: `${id}2` },
-    cupSeams: [
-      { label: 'middle seam', range: { from: `${id}3`, to: `${id}4` } },
-      { label: 'side seam', range: side },
-    ],
-  });
-  const upper: Piece = { id: 'u', name: 'Upper', lines: {}, outline: poly('u', [[0, 0], [14, 0], [11, -6], [3, -6]]), cupSeams: [{ label: 'middle seam', range: { from: 'u0', to: 'u1' } }] };
-  return [lower('i', 'Cup inner', { from: 'i2', to: 'i3' }), lower('o', 'Cup outer', { from: 'o4', to: 'o0' }), upper];
+/**
+ * A three-piece cup as described by its maker:
+ * - cup inner and cup outer are joined by "center seam" (each marked bottom → top);
+ * - their "middle seam" edges run inner (from its outer corner to the centre seam) then outer (from the centre seam to
+ *   its outer corner), and cup piece 3's "middle seam" is joined to that;
+ * - the rims run cup piece 3 → cup inner → cup outer.
+ */
+export function threePieceCup(): Piece[] {
+  const inner = poly('i', [[0, -5], [2, -1.5], [6, 0], [7, -6]]); // i0 = middle seam start = rim start, i2 = centre seam bottom, i3 = top
+  const outer = poly('o', [[0, 0], [6, -2], [6, -6], [-1, -6]]); // o0 = centre seam bottom, o1 = rim end, o2 = middle seam end, o3 = top
+  const p3 = poly('u', [[-1.5, -3.7], [0, 0], [14.07, 0], [11, -6], [2, -7]]); // u0 = rim start (centre front), u1 = rim end = middle seam start
+  return [
+    {
+      id: 'i',
+      name: 'Cup inner',
+      lines: {},
+      outline: inner,
+      rim: shortRange(inner, 'i0', 'i2'),
+      cupSeams: [
+        { label: 'center seam', range: shortRange(inner, 'i2', 'i3') },
+        { label: 'middle seam', range: shortRange(inner, 'i0', 'i3') },
+      ],
+    },
+    {
+      id: 'o',
+      name: 'Cup outer',
+      lines: {},
+      outline: outer,
+      rim: shortRange(outer, 'o0', 'o1'),
+      cupSeams: [
+        { label: 'center seam', range: shortRange(outer, 'o0', 'o3') },
+        { label: 'middle seam', range: shortRange(outer, 'o3', 'o2') },
+      ],
+    },
+    { id: 'u', name: 'Cup piece 3', lines: {}, outline: p3, rim: shortRange(p3, 'u0', 'u1'), cupSeams: [{ label: 'middle seam', range: shortRange(p3, 'u1', 'u2') }] },
+  ];
 }
 
 const minDist = (p: V3, pl: V3[]) => Math.min(...pl.map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z)));
-const verts = (m: { positions: number[] }) => Array.from({ length: m.positions.length / 3 }, (_, k) => ({ x: m.positions[3 * k], y: m.positions[3 * k + 1], z: m.positions[3 * k + 2] }));
 
-describe('3D cup pieces', () => {
-  const p = { ...demoProject(), cupPieces: threePieceCup() };
-  const r = solve(p);
-  it('reports the common lines, side against side', () => {
+describe('cup assembly', () => {
+  const cups = threePieceCup();
+  it('works out the joins and the rim order from start and end points', () => {
+    const t = cupTopology(cups.map((piece) => ({ piece, o: piece.outline })));
+    expect(t.notes).toEqual([]);
+    const cs = t.lines.find((l) => l.label === 'center seam')!;
+    expect(cs.resolved).toBe(true);
+    const ms = t.lines.find((l) => l.label === 'middle seam')!;
+    expect(ms.resolved).toBe(true);
+    const names = (k: 0 | 1) => ms.sides[k].map((e) => cups[e.pi].name);
+    expect([names(0), names(1)].sort()).toEqual([['Cup inner', 'Cup outer'], ['Cup piece 3']].sort());
+    expect(t.rim.map((e) => cups[e.pi].name)).toEqual(['Cup piece 3', 'Cup inner', 'Cup outer']);
+  });
+
+  const r = solve({ ...demoProject(), cupPieces: cups });
+  it('checks the common lines side against side', () => {
     const ms = r.cup!.cupSeams.find((s) => s.label === 'middle seam')!;
-    expect(ms.lengths.filter((l) => l.side === 0).map((l) => l.piece)).toEqual(['Cup inner', 'Cup outer']);
-    expect(ms.lengths.filter((l) => l.side === 1).map((l) => l.piece)).toEqual(['Upper']);
     const tot = (k: number) => ms.lengths.filter((l) => l.side === k).reduce((t, l) => t + l.now, 0);
     expect(Math.abs(tot(0) - tot(1))).toBeLessThan(0.05);
-    const ss = r.cup!.cupSeams.find((s) => s.label === 'side seam')!;
-    expect(ss.lengths.map((l) => l.side).sort()).toEqual([0, 1]);
-    expect(r.warnings.some((w) => w.startsWith('Common line'))).toBe(false);
+    expect(r.warnings.filter((w) => w.startsWith('Common line') || w.startsWith('Cup:'))).toEqual([]);
   });
-  it('lower pieces meet the upper piece along one middle seam', () => {
+
+  it('assembles the cup on the breast: seams closed, rim on the cup line', () => {
     const a = assemble(r, { depthRatio: 0.78, gap: 0 });
-    expect(a.cupPieces.map((c) => c.role)).toEqual(['lower', 'lower', 'upper']);
-    const middle = a.commonLines.filter((l) => l.label === 'middle seam').flatMap((l) => l.pts);
-    expect(middle.length).toBeGreaterThan(10);
-    expect(a.commonLines.filter((l) => l.label === 'side seam').length).toBe(1);
-    // the upper piece's bottom edge lies on the middle seam (14 cm at ~0.3 cm spacing)
-    const up = a.cupPieces[2];
-    expect(up.outline.filter((q) => minDist(q, middle) < 0.3).length).toBeGreaterThan(30);
-    // the two lower pieces are sewn along the side seam: about 5 cm of their outlines coincide
-    const [A, B] = a.cupPieces;
-    expect(A.outline.filter((q) => minDist(q, B.outline) < 0.15).length).toBeGreaterThan(12);
-    for (const c of a.cupPieces) for (const v of verts(c.mesh)) expect(Number.isFinite(v.x + v.y + v.z)).toBe(true);
-  });
-  it('switching puts the other lower piece at centre front', () => {
-    const a = assemble(r, { depthRatio: 0.78, gap: 0, cupSwap: false });
-    const b = assemble(r, { depthRatio: 0.78, gap: 0, cupSwap: true });
-    const cx = (m: { mesh: { positions: number[] } }) => verts(m.mesh).reduce((s, v) => s + v.x, 0) / verts(m.mesh).length;
-    const inner = (x: typeof a) => x.cupPieces.find((c) => c.name === 'Cup inner')!;
-    const outer = (x: typeof a) => x.cupPieces.find((c) => c.name === 'Cup outer')!;
-    expect(cx(inner(a))).toBeLessThan(cx(outer(a)));
-    expect(cx(inner(b))).toBeGreaterThan(cx(outer(b)));
+    expect(a.cupInfo!.rimOrder).toEqual(['Cup piece 3', 'Cup inner', 'Cup outer']);
+    expect(a.cupPieces.length).toBe(3);
+    const by = (n: string) => a.cupPieces.find((c) => c.name === n)!;
+    const [inner, outer, p3] = ['Cup inner', 'Cup outer', 'Cup piece 3'].map(by);
+    // centre seam (~6 cm): inner and outer outlines coincide along it
+    expect(inner.outline.filter((q) => minDist(q, outer.outline) < 0.25).length).toBeGreaterThan(15);
+    // middle seam (~14 cm): piece 3's edge lies on the lower pieces' top edges
+    const lowerOutline = [...inner.outline, ...outer.outline];
+    expect(p3.outline.filter((q) => minDist(q, lowerOutline) < 0.25).length).toBeGreaterThan(40);
+    // every piece reaches the cup line with its rim
+    for (const c of a.cupPieces) expect(c.outline.filter((q) => minDist(q, a.cupLine) < 0.45).length).toBeGreaterThan(8);
+    for (const c of a.cupPieces) for (let k = 0; k < c.mesh.positions.length; k++) expect(Number.isFinite(c.mesh.positions[k])).toBe(true);
   });
 });

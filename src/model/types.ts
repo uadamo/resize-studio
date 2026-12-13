@@ -43,8 +43,10 @@ export interface RefLine {
 }
 
 export interface Range {
-  from: string; // anchor id
-  to: string; // anchor id, reached by walking forward along the outline
+  from: string; // anchor id: where the edge starts
+  to: string; // anchor id: where it ends, reached by walking forward along the outline (backward when `back`)
+  /** the edge runs against the outline's drawing order (so its start and end can be chosen freely) */
+  back?: boolean;
 }
 
 export interface Corners {
@@ -177,8 +179,6 @@ export interface Project {
   name: string;
   pieces: Piece[]; // corset pieces for one half, centre front → centre back
   cupPieces: Piece[]; // pieces of one cup
-  /** 3D view: place the lower cup pieces along the cup line in the opposite order (last one at centre front) */
-  cupSwap?: boolean;
   enabledLines: Record<LineKey, boolean>;
   /** distance of each reference line from the waist on the ORIGINAL pattern, same on every piece (cm, + = below) */
   lineOffsets?: LineOffsets;

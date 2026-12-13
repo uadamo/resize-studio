@@ -24,7 +24,12 @@ export function HelpPage() {
             rim edges of all pieces together should be as long as the corset's cup line. Under <b>Common lines</b>, name the edges that are sewn together, using the same name on
             every piece. A line can have several edges on one side. For example, "middle seam" can be the top edges of the two
             lower pieces and the bottom edge of the upper piece, and "side seam" the edge between the two lower pieces. The two
-            sides of each line must be the same length (this is checked), and the 3D view joins the pieces along them.
+            sides of each line must be the same length (this is checked), and the 3D view joins the pieces along them. Every
+            rim and common-line edge has a start (dot) and an end (arrow); ⇄ swaps them. Start and end decide how pieces join:
+            on a line with one edge per side, start meets start and end meets end. On a line with several edges on one side,
+            those edges join end to start into one line (the middle points meet), whose outer start and end meet the other
+            side's start and end. The rims chain the same way into one rim, end to start, and that rim is sewn to the corset
+            cup line (centre front → front → side front) starting at centre front. "How the cup goes together" shows the result.
           </li>
           <li>
             <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
@@ -47,8 +52,7 @@ export function HelpPage() {
             side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
             breast is a dome over the cup line, as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces
             side by side along the cup line and joined along their common lines; the upper piece hangs from the line it shares
-            with them. <i>Switch inner / outer</i> changes
-            which lower piece sits at centre front. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
+            with them, all positioned by the start and end points of their edges. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
             proportions, not fit.
           </li>
         </ol>

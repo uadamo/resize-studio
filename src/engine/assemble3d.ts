@@ -1,11 +1,11 @@
 import ClipperLib from 'clipper-lib';
 import type { SolveResult } from './solve';
-import type { Anchor, LineKey } from '../model/types';
-import { cubicBetween, flattenOutline, forwardIds, indexOfId, rimRanges, signedArea } from './outline';
+import type { Anchor, LineKey, Range } from '../model/types';
+import { cubicBetween, flattenOutline, forwardIds, indexOfId, rangeIds, rimRanges, signedArea } from './outline';
 import { evalC, type Vec } from './geom';
 import { inside } from './eyelets';
 import { breastModel } from './sizing';
-import { commonEdges } from '../model/commonLines';
+import { cupTopology } from '../model/cupTopology';
 
 /**
  * Builds an approximate 3D picture of the sewn corset (one half; the viewer mirrors it).
@@ -41,12 +41,19 @@ export interface Assembly {
   cupPieces: CupPiece3[];
   /** common lines between cup pieces, on the breast */
   commonLines: { label: string; pts: V3[] }[];
-  /** the lower cup piece at centre front */
-  cfPiece?: string;
+  /** how the cup was put together, for display */
+  cupInfo?: CupInfo;
   eyelets: { c: V3; n: V3; R: number }[];
   /** full circumference (both halves + lacing gap) at each reference line, measured on the model */
   girth: { key: LineKey; cm: number }[];
   bounds: { min: V3; max: V3 };
+}
+
+export interface CupInfo {
+  /** rims in order from the centre front end of the cup line */
+  rimOrder: string[];
+  lines: { label: string; a: string[]; b: string[]; resolved: boolean }[];
+  notes: string[];
 }
 
 export interface CupPiece3 {
@@ -58,8 +65,6 @@ export interface CupPiece3 {
 }
 
 export interface AssembleOpts {
-  /** lower cup pieces from the side to centre front instead of the cup tab's order */
-  cupSwap?: boolean;
   /** front-to-back depth of the body as a fraction of its side-to-side width */
   depthRatio: number;
   /** total opening at the back */
@@ -383,9 +388,13 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
     rim2.push({ i, pts: idsPolyline(c.out, forwardIds(c.out, c.cupLine.from, c.cupLine.to)) });
   });
   const rimSH: Vec[] = [];
-  for (const seg of rim2) {
+  for (const [n, seg] of rim2.entries()) {
     let pts = seg.pts.map((q) => sh(seg.i, q));
-    if (rimSH.length) {
+    if (!rimSH.length && rim2.length > 1) {
+      const nx = rim2[n + 1].pts.map((q) => sh(rim2[n + 1].i, q));
+      const dTo = (v: Vec) => Math.min(...[nx[0], nx[nx.length - 1]].map((w) => Math.hypot(v.x - w.x, v.y - w.y)));
+      if (dTo(pts[0]) < dTo(pts[pts.length - 1])) pts = pts.reverse();
+    } else if (rimSH.length) {
       const e = rimSH[rimSH.length - 1];
       const d = (v: Vec) => Math.hypot(v.x - e.x, v.y - e.y);
       if (d(pts[pts.length - 1]) < d(pts[0])) pts = pts.reverse();
@@ -398,7 +407,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   const cr = r.cup;
   const projection = cr ? (cr.scale?.m1.projection ?? breastModel(cr.originalSize).projection) : undefined;
   const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
-  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, !!opts.cupSwap, cell) : { pieces: [], lines: [] as { label: string; pts: V3[] }[], cf: undefined as string | undefined };
+  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, dm.up, cell) : { pieces: [] as CupPiece3[], lines: [] as { label: string; pts: V3[] }[], info: undefined };
   const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
@@ -418,7 +427,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   };
   if (cup) for (let k = 0; k < cup.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cup.positions[k + 2]);
   for (const cp of placed.pieces) for (let k = 0; k < cp.mesh.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cp.mesh.positions[k + 2]);
-  return { pieces, lines, cupLine, cup, cupPieces: placed.pieces, commonLines: placed.lines, cfPiece: placed.cf, eyelets, girth, bounds };
+  return { pieces, lines, cupLine, cup, cupPieces: placed.pieces, commonLines: placed.lines, cupInfo: placed.info, eyelets, girth, bounds };
 }
 
 // ---------------------------------------------------------------- cup dome
@@ -638,42 +647,101 @@ const ptAt = (pl: Vec[], f: number): Vec => {
  * body surface), and every other point goes out from its nearest point on the edge, in the direction the piece has
  * there once the edge is turned to lie along its target, for its distance from the edge (measured on the surface).
  */
-function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf): (p: Vec) => Vec {
-  // best rotation of the edge (pattern y points down, the body's h up) onto its target
+function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf, side?: { centroid: Vec; away: Vec }): (p: Vec) => Vec {
+  // best rotation of the edge (pattern y points down, the body's h up) onto its target; the piece may be used either
+  // way up (cups are cut in mirrored pairs), chosen so that the piece lies away from `side.away`
   const K = 24;
-  const A = Array.from({ length: K + 1 }, (_, k) => {
-    const q = ptAt(edge, k / K);
-    return { x: q.x, y: -q.y };
-  });
   const B = Array.from({ length: K + 1 }, (_, k) => target(k / K));
-  const ca = { x: A.reduce((t, q) => t + q.x, 0) / A.length, y: A.reduce((t, q) => t + q.y, 0) / A.length };
   const cb = { x: B.reduce((t, q) => t + q.x, 0) / B.length, y: B.reduce((t, q) => t + q.y, 0) / B.length };
-  let sc = 0,
-    sd = 0;
-  A.forEach((a, k) => {
-    const ax = a.x - ca.x,
-      ay = a.y - ca.y,
-      bx = B[k].x - cb.x,
-      by = B[k].y - cb.y;
-    sd += ax * bx + ay * by;
-    sc += ax * by - ay * bx;
+  const fit = (sx: number) => {
+    const A = Array.from({ length: K + 1 }, (_, k) => {
+      const q = ptAt(edge, k / K);
+      return { x: sx * q.x, y: -q.y };
+    });
+    const ca = { x: A.reduce((t, q) => t + q.x, 0) / A.length, y: A.reduce((t, q) => t + q.y, 0) / A.length };
+    let sc = 0,
+      sd = 0;
+    A.forEach((a, k) => {
+      const ax = a.x - ca.x,
+        ay = a.y - ca.y,
+        bx = B[k].x - cb.x,
+        by = B[k].y - cb.y;
+      sd += ax * bx + ay * by;
+      sc += ax * by - ay * bx;
+    });
+    const th = Math.atan2(sc, sd),
+      co = Math.cos(th),
+      si = Math.sin(th);
+    const rot = (v: Vec): Vec => ({ x: sx * v.x * co - -v.y * si, y: sx * v.x * si + -v.y * co }); // pattern vector → body direction
+    const lin = (p: Vec) => {
+      const d = rot({ x: p.x - sx * ca.x, y: p.y + ca.y });
+      return { x: d.x + cb.x, y: d.y + cb.y };
+    };
+    let err = 0;
+    for (let k = 0; k <= K; k++) {
+      const q = lin(ptAt(edge, k / K));
+      err += Math.hypot(q.x - B[k].x, q.y - B[k].y);
+    }
+    return { rot, lin, err };
+  };
+  const f1 = fit(1),
+    f2 = fit(-1);
+  let f = f1.err <= f2.err ? f1 : f2;
+  if (side) {
+    const d = (g: typeof f1) => {
+      const c = g.lin(side.centroid);
+      return Math.hypot(c.x - side.away.x, c.y - side.away.y);
+    };
+    f = d(f1) >= d(f2) ? f1 : f2;
+  }
+  // Each point goes out from the edge's target, from a smoothly blended position along the edge (a plain nearest point
+  // jumps on the inside of a curved edge and would fold the piece), towards where the turned piece puts it, for its
+  // distance measured on the surface.
+  const E = 48;
+  const samples = Array.from({ length: E + 1 }, (_, k) => ptAt(edge, k / E));
+  const lin = f.lin;
+  // a smoothed copy of the target to start from (a kink in it, e.g. where two pieces' edges meet, would otherwise
+  // carry across the whole piece); the line itself is matched exactly afterwards (see warp)
+  const T = Array.from({ length: E + 1 }, (_, k) => target(k / E));
+  const Ts = T.map((_, k) => {
+    let sx = 0,
+      sy = 0,
+      sw = 0;
+    for (let j = Math.max(0, k - 5); j <= Math.min(E, k + 5); j++) {
+      const w = Math.exp(-((j - k) ** 2) / 8);
+      sx += w * T[j].x;
+      sy += w * T[j].y;
+      sw += w;
+    }
+    return { x: sx / sw, y: sy / sw };
   });
-  const th = Math.atan2(sc, sd),
-    co = Math.cos(th),
-    si = Math.sin(th);
-  const rot = (v: Vec): Vec => ({ x: v.x * co - -v.y * si, y: v.x * si + -v.y * co }); // pattern vector → body direction
+  const smoothTarget = (f: number) => {
+    const x = Math.max(0, Math.min(1, f)) * E,
+      k = Math.min(E - 1, Math.floor(x)),
+      t = x - k;
+    return { x: Ts[k].x + (Ts[k + 1].x - Ts[k].x) * t, y: Ts[k].y + (Ts[k + 1].y - Ts[k].y) * t };
+  };
   return (p) => {
     const c = closest(edge, p);
-    const base = target(c.f);
-    if (c.d < 1e-6) return base;
-    const e = ptAt(edge, c.f);
-    const v = rot({ x: (p.x - e.x) / c.d, y: (p.y - e.y) / c.d });
-    return march(base, v, c.d, surf);
+    if (c.d < 1e-6) return target(c.f);
+    let sw = 0,
+      sf = 0;
+    for (let k = 0; k <= E; k++) {
+      const d = Math.hypot(samples[k].x - p.x, samples[k].y - p.y);
+      const w = 1 / Math.pow(Math.max(d, 1e-6), 4);
+      sw += w;
+      sf += (w * k) / E;
+    }
+    const b = smoothTarget(sf / sw);
+    const q = lin(p);
+    const dx = q.x - b.x,
+      dy = q.y - b.y;
+    const L = Math.hypot(dx, dy);
+    if (L < 1e-9) return b;
+    return march(b, { x: dx / L, y: dy / L }, L, surf);
   };
 }
 const plLen = (pl: Vec[]) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pl[i - 1].x, p.y - pl[i - 1].y) : 0), 0);
-/** cup pieces are drawn with centre front on the left: run edges left → right */
-const leftToRight = (pl: Vec[]) => (pl.length > 1 && pl[0].x > pl[pl.length - 1].x ? [...pl].reverse() : pl);
 
 /**
  * Lays the cup pieces on the breast. The lower pieces (those with a rim) go along the cup line from centre front, in the
@@ -683,176 +751,248 @@ const leftToRight = (pl: Vec[]) => (pl.length > 1 && pl[0].x > pl[pl.length - 1]
  * pieces (a middle seam, no rim) are hung from that line and go up the breast by their distance from it.
  */
 /**
- * Lays the cup pieces on the breast, joined along their common lines.
+ * Lays the cup pieces on the breast, put together as `cupTopology` describes.
  *
- * Lower pieces (those with a rim) go side by side along the cup line. Common lines shared by two lower pieces decide
- * their order and which way round each one goes (the shared edge between them); `swap` mirrors the arrangement, so the
- * other end piece sits at centre front. Each lower piece is first hung from its rim (see `hanger`); then the two edges
- * of each shared line are pulled onto one curve (the average of where they landed) and the rest of the piece follows
- * smoothly, so neighbours meet. Lines shared between lower and upper pieces (e.g. the middle seam) are built from the
- * lower pieces' edges, joined end to end, and the upper pieces are hung from them.
+ * 1. The rims, in order, make one rim; it is laid along the corset's cup line from its centre front end, and each piece
+ *    is first hung from its rim (or, when another of its lines is much longer, from that line once the pieces on its
+ *    other side are placed).
+ * 2. Every common line is then closed: points at the same place along its two sides, and points that are joined
+ *    (start to start, end to end, the middle points of a side), are moved to one position — on the cup line where one
+ *    of them is on a rim, else their average — and each piece follows smoothly.
  */
-function placeCupPieces(r: SolveResult, rim: Vec[], surf: Surf, swap: boolean, cell: number): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; cf?: string } {
+function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell: number): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
   type CR = (typeof r.cups)[number];
-  type Edge = { label: string; pl: Vec[] }; // pattern polyline in the piece's work coordinates
-  const rangePl = (o: Anchor[], from: string, to: string) => (indexOfId(o, from) >= 0 && indexOfId(o, to) >= 0 ? idsPolyline(o, forwardIds(o, from, to), 10) : []);
-  const mirrorPl = (pl: Vec[], m: boolean) => (m ? pl.map((q) => ({ x: -q.x, y: q.y })) : pl);
-  const centroidX = (pl: Vec[]) => pl.reduce((t, q) => t + q.x, 0) / (pl.length || 1);
-  const rimRaw = (c: CR) => rimRanges(c.piece).map((rr) => rangePl(c.out, rr.from, rr.to)).filter((pl) => pl.length > 1);
-  const edgesRaw = (c: CR) => commonEdges(c.piece).map((e) => ({ label: e.label, pl: rangePl(c.out, e.range.from, e.range.to) })).filter((e) => e.pl.length > 1);
-
-  // ---- order and orientation of the lower pieces
-  const lowerAll = r.cups.filter((c) => rimRaw(c).length);
-  if (!lowerAll.length) return { pieces: [], lines: [] };
-  const labelsOf = (c: CR) => new Set(edgesRaw(c).map((e) => e.label));
-  // a line joins two lower pieces side by side when exactly those two pieces have it (one edge each)
-  const link = (a: CR, b: CR) =>
-    [...labelsOf(a)].find(
-      (l) => labelsOf(b).has(l) && r.cups.filter((x) => labelsOf(x).has(l)).length === 2 && [a, b].every((x) => edgesRaw(x).filter((e) => e.label === l).length === 1),
-    );
-  const deg = (c: CR) => lowerAll.filter((o) => o !== c && link(c, o)).length;
-  const order: CR[] = [];
-  const left = new Set(lowerAll);
-  while (left.size) {
-    let cur: CR | undefined = [...left].find((c) => deg(c) <= 1) ?? [...left][0];
-    while (cur) {
-      order.push(cur);
-      left.delete(cur);
-      const c0: CR = cur;
-      cur = [...left].find((o) => link(c0, o));
+  const cups = r.cups;
+  const topo = cupTopology(cups.map((c) => ({ piece: c.piece, o: c.out })));
+  const plOf = (pi: number, range: Range): Vec[] => {
+    const o = cups[pi].out;
+    const ids = rangeIds(o, range);
+    const pts: Vec[] = [];
+    for (let k = 0; k < ids.length - 1; k++) {
+      const c = cubicBetween(o, ids[k], ids[k + 1]);
+      for (let j = k ? 1 : 0; j <= 10; j++) pts.push(evalC(c, j / 10));
     }
-  }
-  // natural orientation: the edge shared with the next piece on the right, with the previous piece on the left
-  let mir = order.map((c, i) => {
-    const rx = centroidX(rimRaw(c).flat());
-    const ex = (l?: string) => (l ? centroidX(edgesRaw(c).find((e) => e.label === l)!.pl) : undefined);
-    const nx = ex(i + 1 < order.length ? link(c, order[i + 1]) : undefined);
-    const px = ex(i > 0 ? link(c, order[i - 1]) : undefined);
-    if (nx !== undefined) return nx < rx;
-    if (px !== undefined) return px > rx;
-    return false;
-  });
-  if (swap) {
-    order.reverse();
-    mir = mir.reverse().map((m) => !m);
-  }
-  const lower = order;
-  const upper = r.cups.filter((c) => !rimRaw(c).length && edgesRaw(c).length);
+    return pts;
+  };
+  const name = (pi: number) => cups[pi].piece.name;
+  const info: CupInfo = {
+    rimOrder: topo.rim.map((s) => name(s.pi)).filter((n, i, a) => i === 0 || a[i - 1] !== n),
+    lines: topo.lines.map((l) => ({ label: l.label, a: l.sides[0].map((e) => name(e.pi)), b: l.sides[1].map((e) => name(e.pi)), resolved: l.resolved })),
+    notes: topo.notes,
+  };
+  const rims = topo.rim.map((s) => ({ ...s, pl: plOf(s.pi, s.range) })).filter((s) => s.pl.length > 1);
+  if (!rims.length) return { pieces: [], lines: [], info };
 
-  const CL = new SurfPath(rim, surf);
-  const rims = lower.map((c, i) =>
-    rimRaw(c)
-      .map((pl) => leftToRight(mirrorPl(pl, mir[i])))
-      .sort((a, b) => a[0].x - b[0].x)
-      .flat(),
-  );
-  const edges: Edge[][] = lower.map((c, i) => edgesRaw(c).map((e) => ({ label: e.label, pl: mirrorPl(e.pl, mir[i]) })));
-  const lens = rims.map(plLen);
-  const tot = lens.reduce((a, b) => a + b, 0) || 1;
-  const offs = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
-  const F = (i: number, a: number) => (offs[i] + a * lens[i]) / tot;
-  const base = lower.map((_, i) => hanger(rims[i], (f) => CL.at(F(i, f)), surf));
-
-  // ---- pull shared edges between lower pieces together
-  const cons: { p: Vec; t: Vec }[][] = lower.map((_, i) => {
-    const out: { p: Vec; t: Vec }[] = [];
-    const L = plLen(rims[i]);
-    const n = Math.max(2, Math.ceil(L / 0.7));
-    for (let k = 0; k <= n; k++) {
-      const q = ptAt(rims[i], k / n);
-      out.push({ p: q, t: base[i](q) });
-    }
-    return out;
+  // 1. hang the pieces
+  const CL = new SurfPath(rimSH, surf);
+  const rLen = rims.map((s) => plLen(s.pl));
+  const rTot = rLen.reduce((a, b) => a + b, 0) || 1;
+  const rOff = rLen.map((_, k) => rLen.slice(0, k).reduce((a, b) => a + b, 0));
+  const rimAt = (k: number, f: number) => CL.at((rOff[k] + f * rLen[k]) / rTot);
+  const mid = rimSH[Math.floor(rimSH.length / 2)];
+  const below = { x: mid.x - up.x * 40, y: mid.y - up.y * 40 };
+  const centroid = (c: CR) => {
+    const pl = flattenOutline(c.out, 0.1);
+    return { x: pl.reduce((t, q) => t + q.x, 0) / pl.length, y: pl.reduce((t, q) => t + q.y, 0) / pl.length };
+  };
+  const base: ((p: Vec) => Vec)[] = [];
+  const hungBy: number[] = cups.map(() => 0); // length of the edge the piece hangs from
+  cups.forEach((c, pi) => {
+    let best = -1;
+    rims.forEach((s, k) => {
+      if (s.pi === pi && (best < 0 || rLen[k] > rLen[best])) best = k;
+    });
+    if (best < 0) return;
+    base[pi] = hanger(rims[best].pl, (f) => rimAt(best, f), surf, { centroid: centroid(c), away: below });
+    hungBy[pi] = rLen[best];
   });
-  const fromRimFirst = (i: number, pl: Vec[]) => (closest(rims[i], pl[0]).d <= closest(rims[i], pl[pl.length - 1]).d ? pl : [...pl].reverse());
-  for (let i = 0; i < lower.length; i++)
-    for (let j = i + 1; j < lower.length; j++) {
-      const l = link(lower[i], lower[j]);
-      if (!l) continue;
-      const ei = fromRimFirst(i, edges[i].find((e) => e.label === l)!.pl),
-        ej = fromRimFirst(j, edges[j].find((e) => e.label === l)!.pl);
-      const K = 24;
-      for (let k = 0; k <= K; k++) {
-        const pi = ptAt(ei, k / K),
-          pj = ptAt(ej, k / K);
-        const a = base[i](pi),
-          b = base[j](pj);
-        const t = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        cons[i].push({ p: pi, t });
-        cons[j].push({ p: pj, t });
+  type Side = { pi: number; range: Range; pl: Vec[]; len: number }[];
+  const sides = topo.lines
+    .filter((l) => l.sides[0].length && l.sides[1].length)
+    .map((l) => ({ label: l.label, s: l.sides.map((sd) => sd.map((e) => ({ pi: e.pi, range: e.range, pl: plOf(e.pi, e.range), len: 0 })).map((e) => ({ ...e, len: plLen(e.pl) }))) as [Side, Side] }));
+  /** the piece and pattern point at fraction F along a side */
+  const locate = (sd: Side, F: number) => {
+    const tot = sd.reduce((t, e) => t + e.len, 0) || 1;
+    let s = F * tot;
+    for (let i = 0; i < sd.length; i++) {
+      if (s <= sd[i].len + 1e-9 || i === sd.length - 1) {
+        const f = sd[i].len ? Math.max(0, Math.min(1, s / sd[i].len)) : 0;
+        return { e: sd[i], f, p: ptAt(sd[i].pl, f) };
       }
+      s -= sd[i].len;
     }
-  const maps = lower.map((_, i) => warp(base[i], cons[i]));
+    return { e: sd[0], f: 0, p: sd[0].pl[0] };
+  };
+  // pieces without a rim, or with a much longer line than rim: hang from that line
+  for (let round = 0; round < 3; round++)
+    for (const L of sides)
+      for (const si of [0, 1] as const) {
+        const other = L.s[1 - si];
+        if (other.some((e) => !base[e.pi]) || other.some((e) => L.s[si].some((x) => x.pi === e.pi))) continue;
+        const tot = L.s[si].reduce((t, e) => t + e.len, 0) || 1;
+        let off = 0;
+        for (const e of L.s[si]) {
+          const o0 = off;
+          off += e.len;
+          if (base[e.pi] && !(e.len > 1.5 * hungBy[e.pi])) continue;
+          const away = other.map((x) => base[x.pi](centroid(cups[x.pi])));
+          const awayC = { x: away.reduce((t, q) => t + q.x, 0) / away.length, y: away.reduce((t, q) => t + q.y, 0) / away.length };
+          base[e.pi] = hanger(
+            e.pl,
+            (f) => {
+              const q = locate(other, (o0 + f * e.len) / tot);
+              return base[q.e.pi](q.p);
+            },
+            surf,
+            { centroid: centroid(cups[e.pi]), away: awayC },
+          );
+          hungBy[e.pi] = e.len;
+        }
+      }
 
-  const meshOf = (c: CR, m: boolean, f: (p: Vec) => Vec, role: CupPiece3['role']): CupPiece3 => {
-    const poly = mirrorPl(flattenOutline(c.out, 0.03), m);
+  // 2. close the lines: group the points that end up in one place
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    while (parent.has(k) && parent.get(k) !== k) k = parent.get(k)!;
+    return k;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a),
+      rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  const members = new Map<string, { pi: number; p: Vec }[]>();
+  const fixed = new Map<string, Vec[]>();
+  const add = (k: string, pi: number, p: Vec, at?: Vec) => {
+    members.set(k, [...(members.get(k) ?? []), { pi, p }]);
+    if (at) fixed.set(k, [...(fixed.get(k) ?? []), at]);
+  };
+  const ptKey = (e: { pi: number; range: Range }, f: number, fallback: string) =>
+    f < 1e-6 ? `a:${topo.pointKey(e.pi, e.range.from)}` : f > 1 - 1e-6 ? `a:${topo.pointKey(e.pi, e.range.to)}` : fallback;
+  for (const L of sides) {
+    const Fs = new Set<number>();
+    const K = Math.max(40, Math.ceil(Math.max(...L.s.map((sd) => sd.reduce((t, e) => t + e.len, 0))) / 0.2));
+    for (let k = 0; k <= K; k++) Fs.add(k / K);
+    for (const sd of L.s) {
+      const tot = sd.reduce((t, e) => t + e.len, 0) || 1;
+      let acc = 0;
+      for (const e of sd.slice(0, -1)) Fs.add((acc += e.len) / tot);
+    }
+    for (const F of Fs) {
+      const keys = L.s.map((sd, si) => {
+        const q = locate(sd, F);
+        const k = ptKey(q.e, q.f, `l:${L.label}:${si}:${F}`);
+        add(k, q.e.pi, q.p);
+        return k;
+      });
+      union(keys[0], keys[1]);
+    }
+  }
+  rims.forEach((s, k) => {
+    const n = Math.max(2, Math.ceil(rLen[k] / 0.6));
+    for (let j = 0; j <= n; j++) add(ptKey(s, j / n, `r:${k}:${j}`), s.pi, ptAt(s.pl, j / n), rimAt(k, j / n));
+  });
+  const groups = new Map<string, string[]>();
+  for (const k of members.keys()) groups.set(find(k), [...(groups.get(find(k)) ?? []), k]);
+  const cons: { p: Vec; t: Vec }[][] = cups.map(() => []);
+  for (const ks of groups.values()) {
+    const ms = ks.flatMap((k) => members.get(k)!).filter((m) => base[m.pi]);
+    const fx = ks.flatMap((k) => fixed.get(k) ?? []);
+    const pts = fx.length ? fx : ms.map((m) => base[m.pi](m.p));
+    if (!pts.length) continue;
+    const t = { x: pts.reduce((a, q) => a + q.x, 0) / pts.length, y: pts.reduce((a, q) => a + q.y, 0) / pts.length };
+    for (const m of ms) cons[m.pi].push({ p: m.p, t });
+  }
+  const maps = cups.map((_, pi) => (base[pi] ? warp(base[pi], cons[pi]) : undefined));
+
+  const pieces: CupPiece3[] = [];
+  cups.forEach((c, pi) => {
+    const f = maps[pi];
+    if (!f) {
+      info.notes.push(`${c.piece.name} isn't joined to the rim or to a placed piece, so it isn't shown.`);
+      return;
+    }
+    const poly = flattenOutline(c.out, 0.03);
     const g = gridMesh(poly, cell * 0.7);
     const positions: number[] = [];
     for (const q of g.pts) {
       const v = surf(f(q), 0.3);
       positions.push(v.x, v.y, v.z);
     }
-    return { id: c.piece.id, name: c.piece.name, role, mesh: { positions, indices: g.tri }, outline: densify(poly, 0.3).map((q) => surf(f(q), 0.36)) };
-  };
-  const pieces: CupPiece3[] = lower.map((c, i) => meshOf(c, mir[i], maps[i], 'lower'));
-  const lines: { label: string; pts: V3[] }[] = [];
-  const drawn = new Set<string>();
-  lower.forEach((_, i) =>
-    edges[i].forEach((e) => {
-      const key = e.label;
-      // a line between two lower pieces is drawn once (both edges land on the same curve)
-      if (lower.some((o, j) => j < i && link(o, lower[i]) === key)) return;
-      lines.push({ label: key, pts: densify(e.pl, 0.3).slice(0, -1).map((q) => surf(maps[i](q), 0.42)) });
-      drawn.add(key);
-    }),
-  );
-
-  // ---- upper pieces hang from lines they share with the lower pieces
-  upper.forEach((c) => {
-    const m = swap;
-    const ue = edgesRaw(c).map((e) => ({ label: e.label, pl: leftToRight(mirrorPl(e.pl, m)) }));
-    const shared = ue.find((e) => lower.some((_, i) => edges[i].some((x) => x.label === e.label)));
-    if (!shared) return;
-    // the line on the breast: the lower pieces' edges, in order, each running centre front → side
-    const parts = lower.map((_, i) => edges[i].filter((x) => x.label === shared.label).map((x) => leftToRight(x.pl).map((q) => maps[i](q)))).flat();
-    if (!parts.length) return;
-    const curve: Vec[] = [];
-    for (const pt of parts) {
-      if (curve.length) {
-        const e = curve[curve.length - 1];
-        const d0 = Math.hypot(pt[0].x - e.x, pt[0].y - e.y),
-          d1 = Math.hypot(pt[pt.length - 1].x - e.x, pt[pt.length - 1].y - e.y);
-        const seg = d1 < d0 ? [...pt].reverse() : pt;
-        curve.push(...(Math.hypot(seg[0].x - e.x, seg[0].y - e.y) < 0.05 ? seg.slice(1) : seg));
-      } else curve.push(...pt);
-    }
-    if (curve.length < 2) return;
-    const P = new SurfPath(curve, surf);
-    pieces.push(meshOf(c, m, hanger(shared.pl, (f) => P.at(f), surf), 'upper'));
+    pieces.push({
+      id: c.piece.id,
+      name: c.piece.name,
+      role: rimRanges(c.piece).length ? 'lower' : 'upper',
+      mesh: { positions, indices: g.tri },
+      outline: densify(poly, 0.3).map((q) => surf(f(q), 0.36)),
+    });
   });
-  return { pieces, lines, cf: lower[0]?.piece.name };
+  const lines = sides.map((L) => {
+    const sd = L.s[0];
+    const pts: V3[] = [];
+    for (let k = 0; k <= 80; k++) {
+      const q = locate(sd, k / 80);
+      const m = maps[q.e.pi];
+      if (m) pts.push(surf(m(q.p), 0.42));
+    }
+    return { label: L.label, pts };
+  });
+  return { pieces, lines, info };
 }
 
-/** moves `base` so that each constraint point lands on its target; the shift fades smoothly in between */
-function warp(base: (p: Vec) => Vec, cons: { p: Vec; t: Vec }[]): (p: Vec) => Vec {
-  const d = cons.map((c) => {
+/**
+ * Moves `base` so that each constraint point lands on its target, bending the piece as little as possible in between
+ * (a thin-plate spline through the shifts).
+ */
+function warp(base: (p: Vec) => Vec, cons0: { p: Vec; t: Vec }[]): (p: Vec) => Vec {
+  // thin out constraints that are very close together (they would make the system ill-conditioned)
+  const cons: { p: Vec; dx: number; dy: number }[] = [];
+  for (const c of cons0) {
+    if (cons.some((k) => Math.hypot(k.p.x - c.p.x, k.p.y - c.p.y) < 0.25)) continue;
     const b = base(c.p);
-    return { p: c.p, dx: c.t.x - b.x, dy: c.t.y - b.y };
-  });
-  if (d.every((c) => Math.abs(c.dx) + Math.abs(c.dy) < 1e-9)) return base;
+    cons.push({ p: c.p, dx: c.t.x - b.x, dy: c.t.y - b.y });
+  }
+  if (!cons.length || cons.every((c) => Math.abs(c.dx) + Math.abs(c.dy) < 1e-9)) return base;
+  const n = cons.length;
+  const U = (r: number) => (r < 1e-9 ? 0 : r * r * Math.log(r));
+  const N = n + 3;
+  // [K + λI  P; Pᵀ 0] [w; a] = [d; 0]
+  const M: number[][] = Array.from({ length: N }, () => new Array(N + 2).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) M[i][j] = U(Math.hypot(cons[i].p.x - cons[j].p.x, cons[i].p.y - cons[j].p.y));
+    M[i][i] += 1e-3;
+    M[i][n] = 1;
+    M[i][n + 1] = cons[i].p.x;
+    M[i][n + 2] = cons[i].p.y;
+    M[n][i] = 1;
+    M[n + 1][i] = cons[i].p.x;
+    M[n + 2][i] = cons[i].p.y;
+    M[i][N] = cons[i].dx;
+    M[i][N + 1] = cons[i].dy;
+  }
+  // Gaussian elimination with partial pivoting
+  for (let c = 0; c < N; c++) {
+    let piv = c;
+    for (let r = c + 1; r < N; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (Math.abs(M[piv][c]) < 1e-12) continue;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    for (let r = 0; r < N; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      if (!f) continue;
+      for (let k = c; k < N + 2; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  const sol = M.map((row, i) => (Math.abs(row[i]) < 1e-12 ? [0, 0] : [row[N] / row[i], row[N + 1] / row[i]]));
   return (p) => {
     const b = base(p);
-    let sw = 0,
-      sx = 0,
-      sy = 0;
-    for (const c of d) {
-      const r = Math.hypot(p.x - c.p.x, p.y - c.p.y);
-      if (r < 1e-6) return { x: b.x + c.dx, y: b.y + c.dy };
-      const w = 1 / (r * r * r);
-      sw += w;
-      sx += w * c.dx;
-      sy += w * c.dy;
+    let dx = sol[n][0] + sol[n + 1][0] * p.x + sol[n + 2][0] * p.y,
+      dy = sol[n][1] + sol[n + 1][1] * p.x + sol[n + 2][1] * p.y;
+    for (let i = 0; i < n; i++) {
+      const u = U(Math.hypot(p.x - cons[i].p.x, p.y - cons[i].p.y));
+      dx += sol[i][0] * u;
+      dy += sol[i][1] * u;
     }
-    return { x: b.x + sx / sw, y: b.y + sy / sw };
+    return { x: b.x + dx, y: b.y + dy };
   };
 }

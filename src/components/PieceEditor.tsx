@@ -1,4 +1,4 @@
-import { sidesOf } from '../model/commonLines';
+import { cupTopology } from '../model/cupTopology';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from './Canvas';
 import {
@@ -26,8 +26,12 @@ import {
   seamPointAtY,
   seamsOf,
   splitSegment,
+  rangeIds,
+  shortRange,
+  reverseRange,
+  cubicBetween,
 } from '../engine/outline';
-import { add, dist, len, mul, norm, sub, type Vec } from '../engine/geom';
+import { add, dist, evalC, len, mul, norm, sub, type Vec } from '../engine/geom';
 import { arrowHead, grainLine } from '../export/pieces';
 import { compareSeam, isLocked, matchSeam, syncLockedSeams, unlockSeam } from '../model/seams';
 import type { SeamCompare } from '../engine/seamMatch';
@@ -436,7 +440,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
       const cur = pc[field];
       const r: Range = { from: cur?.from ?? selAnchor, to: cur?.to ?? selAnchor };
       r[end] = selAnchor;
-      return { ...pc, [field]: r };
+      return { ...pc, [field]: field === 'rim' && r.from !== r.to ? shortRange(pc.outline, r.from, r.to) : r };
     });
   };
 
@@ -590,13 +594,9 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.cupLine.from, piece.cupLine.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                   )}
                   {kind === 'cup' &&
-                    rimRanges(piece).map((rr, i) => (
-                      <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, rr.from, rr.to))} className="range cup" vectorEffect="non-scaling-stroke" />
-                    ))}
+                    rimRanges(piece).map((rr, i) => <DirectedEdge key={i} o={piece.outline} r={rr} className="range cup" />)}
                   {kind === 'cup' &&
-                    piece.cupSeams?.map((s, i) => (
-                      <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, s.range.from, s.range.to))} className="range cupseam" vectorEffect="non-scaling-stroke" />
-                    ))}
+                    piece.cupSeams?.map((s, i) => <DirectedEdge key={i} o={piece.outline} r={s.range} className="range cupseam" label={s.label} />)}
                   {kind === 'corset' &&
                     enabledKeys.map((key) => {
                       const g = lineGeo(key);
@@ -1005,8 +1005,8 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     <b>{rangeLength(piece.outline, rr).toFixed(2)} cm</b>
                     <button
                       className="icon"
-                      title="Other way round"
-                      onClick={() => commit((p) => setRims(p, rimRanges(p).map((x, j) => (j === i ? { from: x.to, to: x.from } : x))))}
+                      title="Swap start and end"
+                      onClick={() => commit((p) => setRims(p, rimRanges(p).map((x, j) => (j === i ? reverseRange(x) : x))))}
                     >
                       ⇄
                     </button>
@@ -1033,7 +1033,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                 </b>
               </p>
               <div className="muted">Add edge as part of rim:</div>
-              <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => setRims(p, [...rimRanges(p), range]))} />
+              <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => setRims(p, [...rimRanges(p), shortRange(p.outline, range.from, range.to)]))} />
               <h4>Common lines</h4>
               <p className="muted">
                 Edges that are sewn together. Give the edges that meet the same name, on every piece. One line can be made of several
@@ -1058,7 +1058,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     }
                   />
                   <span>{rangeLength(piece.outline, s.range).toFixed(2)} cm</span>
-                  <button className="icon" title="Other way round" onClick={() => commit((p) => ({ ...p, cupSeams: p.cupSeams!.map((x, j) => (j === i ? { ...x, range: { from: x.range.to, to: x.range.from } } : x)) }))}>
+                  <button className="icon" title="Swap start and end" onClick={() => commit((p) => ({ ...p, cupSeams: p.cupSeams!.map((x, j) => (j === i ? { ...x, range: reverseRange(x.range) } : x)) }))}>
                     ⇄
                   </button>
                   <button className="icon" onClick={() => commit((p) => ({ ...p, cupSeams: p.cupSeams!.filter((_, j) => j !== i) }))}>
@@ -1067,29 +1067,26 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                 </div>
               ))}
               {(() => {
-                const by = new Map<string, { piece: string; len: number; lower: boolean }[]>();
-                for (const cp of project.cupPieces)
-                  for (const e of cp.cupSeams ?? []) {
-                    if (indexOfId(cp.outline, e.range.from) < 0 || indexOfId(cp.outline, e.range.to) < 0) continue;
-                    by.set(e.label, [...(by.get(e.label) ?? []), { piece: cp.name, len: rangeLength(cp.outline, e.range), lower: rimRanges(cp).length > 0 }]);
-                  }
-                if (!by.size) return null;
+                const cps = project.cupPieces.filter((cp) => cp.outline.length > 2);
+                const topo = cupTopology(cps.map((cp) => ({ piece: cp, o: cp.outline })));
+                if (!topo.lines.length && topo.rim.length < 2) return null;
+                const nm = (pi: number) => cps[pi].name;
                 return (
                   <div className="muted common-lines">
-                    {[...by.entries()].map(([label, rows]) => {
-                      const side = sidesOf(
-                        rows.map((x) => x.len),
-                        rows.map((x) => x.lower),
-                      );
-                      const part = (k: number) => rows.filter((_, i) => side[i] === k);
-                      const sum = (k: number) => part(k).reduce((t, x) => t + x.len, 0);
+                    <div>
+                      <b>How the cup goes together</b> (from the start and end of each edge):
+                    </div>
+                    {topo.lines.map((l) => {
+                      const sum = (k: 0 | 1) => l.sides[k].reduce((t, e) => t + e.len, 0);
                       const d = sum(1) - sum(0);
                       return (
-                        <div key={label}>
-                          <b>{label}</b>: {part(0).map((x) => x.piece).join(' + ')} {sum(0).toFixed(2)}
-                          {rows.length > 1 ? (
+                        <div key={l.label}>
+                          <b>{l.label}</b>: {l.sides[0].map((e) => nm(e.pi)).join(' → ')} {sum(0).toFixed(2)}
+                          {l.sides[1].length ? (
                             <>
-                              {' '}↔ {part(1).map((x) => x.piece).join(' + ')} {sum(1).toFixed(2)} cm <span className={Math.abs(d) <= 0.15 ? 'ok' : 'bad'}>Δ {(d * 10).toFixed(1)} mm</span>
+                              {' '}↔ {l.sides[1].map((e) => nm(e.pi)).join(' → ')} {sum(1).toFixed(2)} cm{' '}
+                              <span className={Math.abs(d) <= 0.15 ? 'ok' : 'bad'}>Δ {(d * 10).toFixed(1)} mm</span>
+                              {!l.resolved && <span className="bad"> (order guessed)</span>}
                             </>
                           ) : (
                             <> cm <span className="bad">— only one edge</span></>
@@ -1097,13 +1094,23 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                         </div>
                       );
                     })}
+                    {topo.rim.length > 0 && (
+                      <div>
+                        <b>rim</b>: {topo.rim.map((e) => nm(e.pi)).join(' → ')} → corset cup line from centre front
+                      </div>
+                    )}
+                    {topo.notes.map((n, i) => (
+                      <div key={i} className="bad">
+                        {n}
+                      </div>
+                    ))}
                   </div>
                 );
               })()}
               <CupSeamAdder
                 outline={piece.outline}
                 selAnchor={selAnchor}
-                onAdd={(label, range) => commit((p) => ({ ...p, cupSeams: [...(p.cupSeams ?? []), { label, range }] }))}
+                onAdd={(label, range) => commit((p) => ({ ...p, cupSeams: [...(p.cupSeams ?? []), { label, range: shortRange(p.outline, range.from, range.to) }] }))}
               />
             </>
           )}
@@ -1209,6 +1216,35 @@ function CupSeamAdder({ selAnchor, onAdd }: { outline: Anchor[]; selAnchor: stri
         End at selected
       </button>
     </div>
+  );
+}
+
+/** an edge drawn with its direction: a dot at its start, an arrowhead at its end */
+function DirectedEdge({ o, r, className, label }: { o: Anchor[]; r: Range; className: string; label?: string }) {
+  if (indexOfId(o, r.from) < 0 || indexOfId(o, r.to) < 0) return null;
+  const ids = rangeIds(o, r);
+  if (ids.length < 2) return null;
+  const pts: Vec[] = [];
+  for (let k = 0; k < ids.length - 1; k++) {
+    const c = cubicBetween(o, ids[k], ids[k + 1]);
+    for (let j = k ? 1 : 0; j <= 12; j++) pts.push(evalC(c, j / 12));
+  }
+  const end = pts[pts.length - 1];
+  let k = pts.length - 2;
+  while (k > 0 && Math.hypot(pts[k].x - end.x, pts[k].y - end.y) < 0.4) k--;
+  const head = arrowHead(pts[k], end, 0.5);
+  const mid = pts[Math.floor(pts.length / 2)];
+  return (
+    <g className="directed-edge">
+      <polyline points={pts.map((q) => `${q.x},${q.y}`).join(' ')} className={className} vectorEffect="non-scaling-stroke" />
+      <circle cx={pts[0].x} cy={pts[0].y} r={0.2} className="edge-start" />
+      <polyline points={head.map((q) => `${q.x},${q.y}`).join(' ')} className="edge-arrow" vectorEffect="non-scaling-stroke" />
+      {label && (
+        <text x={mid.x} y={mid.y} className="edge-label" fontSize={0.45}>
+          {label}
+        </text>
+      )}
+    </g>
   );
 }
 

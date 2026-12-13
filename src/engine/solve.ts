@@ -21,7 +21,7 @@ import { layoutEyelets, type EyeletLayout } from './eyelets';
 import { mirrorEdges, type Edge } from './seamMatch';
 import { moveCupHeights } from './cupHeight';
 import { DEFAULT_EYELETS } from '../model/types';
-import { commonEdges, hasRim, sidesOf } from '../model/commonLines';
+import { cupTopology } from '../model/cupTopology';
 
 export interface PieceResult {
   piece: Piece;
@@ -583,26 +583,16 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
   const rimFinal = cupPieces.reduce((s, c) => s + rimLength(c.out, c.piece), 0);
 
   // common lines: edges with the same label are sewn together; the two sides' total lengths must match
-  const labels = new Map<string, { piece: string; orig: number; now: number; lower: boolean }[]>();
-  for (const c of cupPieces)
-    for (const cs of commonEdges(c.piece)) {
-      if (indexOfId(c.out, cs.range.from) < 0 || indexOfId(c.out, cs.range.to) < 0) continue;
-      const arr = labels.get(cs.label) ?? [];
-      arr.push({ piece: c.piece.name, orig: rangeLength(c.orig, cs.range), now: rangeLength(c.out, cs.range), lower: hasRim(c.piece) });
-      labels.set(cs.label, arr);
-    }
-  const cupSeams = [...labels.entries()].map(([label, rows]) => {
-    const side = sidesOf(
-      rows.map((x) => x.orig),
-      rows.map((x) => x.lower),
-    );
-    return { label, lengths: rows.map(({ piece, orig, now }, i) => ({ piece, orig, now, side: side[i] })) };
-  });
+  const topo = cupTopology(cupPieces.map((c) => ({ piece: c.piece, o: c.orig })));
+  const cupSeams = topo.lines.map((l) => ({
+    label: l.label,
+    lengths: ([0, 1] as const).flatMap((side) =>
+      l.sides[side].map((e) => ({ piece: cupPieces[e.pi].piece.name, orig: rangeLength(cupPieces[e.pi].orig, e.range), now: rangeLength(cupPieces[e.pi].out, e.range), side })),
+    ),
+  }));
+  for (const n of topo.notes) warnings.push(`Cup: ${n}`);
   for (const s of cupSeams) {
-    if (s.lengths.length < 2) {
-      warnings.push(`Common line "${s.label}" is marked on one edge only (${s.lengths[0].piece}) — mark the edge it is sewn to with the same name.`);
-      continue;
-    }
+    if (s.lengths.length < 2) continue;
     const a = s.lengths.filter((l) => l.side === 0),
       b = s.lengths.filter((l) => l.side === 1);
     const la = a.reduce((t, l) => t + l.now, 0),

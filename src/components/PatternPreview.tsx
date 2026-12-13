@@ -5,7 +5,7 @@ import type { CurveEdit } from '../model/types';
 import { Canvas } from './Canvas';
 import type { SolveResult } from '../engine/solve';
 import type { LineGeo } from '../engine/deform';
-import { bbox, forwardIds, openPathD, pathD, rimRanges } from '../engine/outline';
+import { bbox, rangeIds, openPathD, pathD, rimRanges } from '../engine/outline';
 import { LINE_COLOR, type Anchor, type ExportOpts } from '../model/types';
 import { markPolylines, pieceGeometry, type PieceGeo } from '../export/pieces';
 
@@ -232,14 +232,14 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                         </g>
                       ))}
                     {ranges.map((range, i) => (
-                      <path key={i} d={openPathD(c.out, forwardIds(c.out, range.from, range.to))} className="range cup" vectorEffect="non-scaling-stroke" />
+                      <path key={i} d={openPathD(c.out, rangeIds(c.out, range))} className="range cup" vectorEffect="non-scaling-stroke" />
                     ))}
                     {result.eyelets?.pieceId === c.piece.id && <Eyelets e={result.eyelets} />}
                     {showTrueCup && 'trueSize' in c && c.trueSize && (
                       <g className="true-cup">
                         <path d={pathD(c.trueSize)} className="true-cup-outline" vectorEffect="non-scaling-stroke" />
                         {rimRanges(c.piece).map((rr, i) => (
-                          <path key={i} d={openPathD(c.trueSize!, forwardIds(c.trueSize!, rr.from, rr.to))} className="true-cup-rim" vectorEffect="non-scaling-stroke" />
+                          <path key={i} d={openPathD(c.trueSize!, rangeIds(c.trueSize!, rr))} className="true-cup-rim" vectorEffect="non-scaling-stroke" />
                         ))}
                       </g>
                     )}

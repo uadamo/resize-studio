@@ -192,7 +192,8 @@ function demoCup(name: string, side: 'inner' | 'outer'): Piece {
     name,
     outline,
     lines: {},
-    rim: { from: g('rimA'), to: g('rimB') },
+    // the rims follow one another from centre front: the inner rim runs toward the centre seam, the outer one away from it
+    rim: side === 'inner' ? { from: g('rimA'), to: g('rimB') } : { from: g('rimB'), to: g('rimA'), back: true },
     cupSeams: [{ label: 'centre seam', range: { from: g('rimB'), to: g('apex') } }],
   };
 }

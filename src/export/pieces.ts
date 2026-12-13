@@ -149,7 +149,7 @@ export function pieceGeometry(r: SolveResult, opts0: ExportOpts | undefined, lac
       seam,
       cut: cutLine(seam, [{ pts: [...seam, seam[0]], sa }]),
       lines: [],
-      marks: rimRanges(c.piece).map((rr) => rangePolyline(o, rr.from, rr.to)),
+      marks: rimRanges(c.piece).map((rr) => rangePolyline(o, rr.from, rr.to, rr.back)),
       eyelets: [],
       label: { x: (b.minX + b.maxX) / 2, y: b.minY + (b.maxY - b.minY) * 0.42 },
       grain: grainLine(o, c.piece.grain ?? 0, 0.5),
