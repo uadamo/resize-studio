@@ -19,7 +19,7 @@ import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
 import { layoutEyelets, type EyeletLayout } from './eyelets';
 import { mirrorEdges, type Edge } from './seamMatch';
-import { moveCupHeight } from './cupHeight';
+import { moveCupHeights } from './cupHeight';
 import { DEFAULT_EYELETS } from '../model/types';
 
 export interface PieceResult {
@@ -128,7 +128,7 @@ export function solve(project: Project): SolveResult {
     inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
   const cupF = factor(m.vert.waistToUnderbust, patUb);
   const v = { above: 1, below: factor(m.vert.waistToUpperHip, patUh) };
-  const pieces = pieces0.map((p) => moveCupHeight(p, cupF));
+  const pieces = moveCupHeights(pieces0, cupF);
   const preps: Prepared[] = pieces.map((p, i) =>
     prepare(p, { keys, isFirst: i === 0, isLast: i === n - 1, smoothGradedStraights: m.smoothGradedStraights }),
   );

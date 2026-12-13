@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoProject } from '../../model/defaults';
 import { solve } from '../solve';
-import { cubicBetween } from '../outline';
+import { cubicBetween, forwardIds } from '../outline';
 import { dot, tangentC } from '../geom';
 import { breastModel, formatSize, sizeFromBody, cupScale } from '../sizing';
 
@@ -88,7 +88,9 @@ describe('vertical lengths', () => {
 
 describe('waist → underbust moves only the cup', () => {
   it('keeps piece heights above the waist; moves the cup line and the underbust line', () => {
-    const p = demoProject();
+    const pd = demoProject();
+    // with 'corsetDrives' the cup line is not reshaped afterwards to fit the cup rim
+    const p = { ...pd, m: { ...pd.m, cupMode: 'corsetDrives' as const } };
     const r0 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: null, ease: 0 } } } });
     const r1 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: 10, ease: 0 } } } });
     const ub = (r: typeof r0) => r.verts.find((v) => v.key === 'waistToUnderbust')!;
@@ -110,10 +112,36 @@ describe('waist → underbust moves only the cup', () => {
       expect(l.L.y - wy(b)).toBeCloseTo(-10, 3);
       expect(l.R.y - wy(b)).toBeCloseTo(-10, 3);
     }
-    // the cup line sits lower (closer to the waist): its highest point moved down
-    const top = (r: typeof r0) =>
-      Math.min(...r.corset.filter((c) => c.cupLine).map((c) => Math.min(...c.out.filter((x) => x.id === c.cupLine!.from || x.id === c.cupLine!.to).map((x) => x.y - c.lines.find((q) => q.key === 'waist')!.L.y))));
-    expect(top(r1)).toBeGreaterThan(top(r0) + 1);
+    // the cup line: its two outer ends keep their height, its lowest point moves as much as the underbust line (3 cm)
+    const cupPts = (r: typeof r0) =>
+      r.corset
+        .filter((c) => c.cupLine)
+        .flatMap((c) => {
+          const w = c.lines.find((q) => q.key === 'waist')!.L.y;
+          return forwardIds(c.out, c.cupLine!.from, c.cupLine!.to).map((id) => {
+            const a = c.out.find((x) => x.id === id)!;
+            return { key: `${c.piece.id}|${id}`, x: a.x, u: a.y - w };
+          });
+        });
+    const p0 = cupPts(r0),
+      p1 = cupPts(r1);
+    const ends = (pts: typeof p0) => {
+      // the outer ends: first point of the first cup-line piece and last of the last, oriented from centre front
+      const first = r0.corset.find((c) => c.cupLine)!,
+        last = [...r0.corset].reverse().find((c) => c.cupLine)!;
+      const endOf = (c: (typeof r0.corset)[number], pick: 'min' | 'max') => {
+        const ids = [c.cupLine!.from, c.cupLine!.to];
+        const xs = ids.map((id) => c.out.find((x) => x.id === id)!.x);
+        return `${c.piece.id}|${ids[(pick === 'min') === xs[0] < xs[1] ? 0 : 1]}`;
+      };
+      return [endOf(first, 'min'), endOf(last, 'max')].map((k) => pts.find((q) => q.key === k)!.u);
+    };
+    const e0 = ends(p0),
+      e1 = ends(p1);
+    expect(e1[0]).toBeCloseTo(e0[0], 4);
+    expect(e1[1]).toBeCloseTo(e0[1], 4);
+    const low = (pts: typeof p0) => Math.max(...pts.map((q) => q.u));
+    expect(low(p1) - low(p0)).toBeCloseTo(3, 2);
     for (const lr of r1.lines) expect(Math.abs(lr.achieved - lr.target)).toBeLessThan(0.02);
   });
 });
