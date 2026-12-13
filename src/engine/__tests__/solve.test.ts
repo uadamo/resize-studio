@@ -85,3 +85,35 @@ describe('vertical lengths', () => {
     }
   });
 });
+
+describe('waist → underbust moves only the cup', () => {
+  it('keeps piece heights above the waist; moves the cup line and the underbust line', () => {
+    const p = demoProject();
+    const r0 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: null, ease: 0 } } } });
+    const r1 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: 10, ease: 0 } } } });
+    const ub = (r: typeof r0) => r.verts.find((v) => v.key === 'waistToUnderbust')!;
+    expect(ub(r1).achieved).toBeCloseTo(10, 3);
+    for (let i = 0; i < r0.corset.length; i++) {
+      const a = r0.corset[i],
+        b = r1.corset[i];
+      const wy = (c: typeof a) => c.lines.find((l) => l.key === 'waist')!.L.y;
+      const cupIds = new Set(a.cupLine ? [a.cupLine.from, a.cupLine.to] : []);
+      // corners not on the cup line keep their height above the waist
+      for (const id of [a.corners.tl, a.corners.tr]) {
+        if (cupIds.has(id)) continue;
+        const ya = a.out.find((x) => x.id === id)!.y - wy(a),
+          yb = b.out.find((x) => x.id === id)!.y - wy(b);
+        expect(yb).toBeCloseTo(ya, 3);
+      }
+      // the underbust line is horizontal and at the new height on every piece
+      const l = b.lines.find((x) => x.key === 'underbust')!;
+      expect(l.L.y - wy(b)).toBeCloseTo(-10, 3);
+      expect(l.R.y - wy(b)).toBeCloseTo(-10, 3);
+    }
+    // the cup line sits lower (closer to the waist): its highest point moved down
+    const top = (r: typeof r0) =>
+      Math.min(...r.corset.filter((c) => c.cupLine).map((c) => Math.min(...c.out.filter((x) => x.id === c.cupLine!.from || x.id === c.cupLine!.to).map((x) => x.y - c.lines.find((q) => q.key === 'waist')!.L.y))));
+    expect(top(r1)).toBeGreaterThan(top(r0) + 1);
+    for (const lr of r1.lines) expect(Math.abs(lr.achieved - lr.target)).toBeLessThan(0.02);
+  });
+});

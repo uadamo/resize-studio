@@ -19,6 +19,7 @@ import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
 import { layoutEyelets, type EyeletLayout } from './eyelets';
 import { mirrorEdges, type Edge } from './seamMatch';
+import { moveCupHeight } from './cupHeight';
 import { DEFAULT_EYELETS } from '../model/types';
 
 export interface PieceResult {
@@ -103,9 +104,31 @@ export function solve(project: Project): SolveResult {
   const warnings: string[] = [];
   const { m } = project;
   const keys = LINE_KEYS.filter((k) => project.enabledLines[k] || k === 'waist');
-  const pieces = project.pieces.filter((p) => p.outline.length >= 3);
-  if (!pieces.length) throw new Error('Add at least one corset piece with an outline.');
-  const n = pieces.length;
+  const pieces0 = project.pieces.filter((p) => p.outline.length >= 3);
+  if (!pieces0.length) throw new Error('Add at least one corset piece with an outline.');
+  const n = pieces0.length;
+
+  // vertical factors measured at centre front, from the pattern's reference lines:
+  //  - waist → underbust (cup start) moves the cup line and the underbust line only; piece heights above the
+  //    waist stay as they are (see moveCupHeight)
+  //  - waist → upper hip scales everything below the waist; the hip line and the bottom edge follow
+  const lineY = (pc: Piece, k: LineKey) => (pc.lines[k] ? (pc.lines[k]!.yL + pc.lines[k]!.yR) / 2 : undefined);
+  const vertOrig: Partial<Record<VertKey, number>> = {};
+  {
+    const yw = lineY(pieces0[0], 'waist');
+    for (const vk of VERT_KEYS) {
+      const y = lineY(pieces0[0], VERT_LINE[vk]);
+      if (yw != null && y != null && keys.includes(VERT_LINE[vk])) vertOrig[vk] = Math.abs(y - yw);
+    }
+  }
+  const offs = project.lineOffsets;
+  const patUb = vertOrig.waistToUnderbust ?? Math.abs(offs?.underbust ?? 0);
+  const patUh = vertOrig.waistToUpperHip ?? Math.abs(offs?.upperHip ?? 0);
+  const factor = (inp: { target: number | null; ease: number }, o: number) =>
+    inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
+  const cupF = factor(m.vert.waistToUnderbust, patUb);
+  const v = { above: 1, below: factor(m.vert.waistToUpperHip, patUh) };
+  const pieces = pieces0.map((p) => moveCupHeight(p, cupF));
   const preps: Prepared[] = pieces.map((p, i) =>
     prepare(p, { keys, isFirst: i === 0, isLast: i === n - 1, smoothGradedStraights: m.smoothGradedStraights }),
   );
@@ -119,22 +142,6 @@ export function solve(project: Project): SolveResult {
     const inp = m.circ[k];
     C1[k] = inp.target != null && inp.target > 0 ? inp.target + inp.ease : C0[k]!;
   }
-  // vertical factors measured at centre front (left seam of the first piece):
-  //  - above the waist: waist → underbust (cup start)
-  //  - below the waist: waist → upper hip; the hip line and the bottom edge follow the same factor
-  const cf = preps[0];
-  const wCF = lineOf(cf, 'waist').L;
-  const vertOrig: Partial<Record<VertKey, number>> = {};
-  for (const vk of VERT_KEYS) {
-    const lk = VERT_LINE[vk];
-    if (keys.includes(lk)) vertOrig[vk] = Math.abs(lineOf(cf, lk).L.y - wCF.y);
-  }
-  const offs = project.lineOffsets;
-  const patUb = vertOrig.waistToUnderbust ?? Math.abs(offs?.underbust ?? 0);
-  const patUh = vertOrig.waistToUpperHip ?? Math.abs(offs?.upperHip ?? 0);
-  const factor = (inp: { target: number | null; ease: number }, o: number) =>
-    inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
-  const v = { above: factor(m.vert.waistToUnderbust, patUb), below: factor(m.vert.waistToUpperHip, patUh) };
 
   // ---- distribution of additions over seams
   const weights = Array.from({ length: Math.max(0, n - 1) }, (_, s) => Math.max(0, m.seamWeights[s] ?? 1));
@@ -279,7 +286,7 @@ export function solve(project: Project): SolveResult {
 
   // ---- assemble corset results
   let corset: PieceResult[] = preps.map((p, i) => ({
-    piece: p.piece,
+    piece: pieces0[i], // as drawn (before the cup line was moved)
     orig: p.outline,
     out: applyCurveEdits(defs[i].outline, p.piece.curveEdits),
     origLines: p.lines,
@@ -329,7 +336,7 @@ export function solve(project: Project): SolveResult {
     if (vertOrig[vk] == null) continue;
     const c0 = corset[0];
     const ach = Math.abs(lineOf(c0, lk).L.y - lineOf(c0, 'waist').L.y);
-    const f = vk === 'waistToUnderbust' ? v.above : v.below;
+    const f = vk === 'waistToUnderbust' ? cupF : v.below;
     verts.push({
       key: vk,
       original: vertOrig[vk]!,
@@ -504,7 +511,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
   const { m } = project;
   const bedPieces = corset.filter((c) => c.cupLine && indexOfId(c.out, c.cupLine.from) >= 0 && indexOfId(c.out, c.cupLine.to) >= 0);
   const cupSrc = project.cupPieces.filter((p) => p.outline.length >= 3);
-  const bedOriginal = bedPieces.reduce((s, c) => s + rangeLength(c.orig, c.cupLine), 0);
+  const bedOriginal = bedPieces.reduce((s, c) => s + rangeLength(c.piece.outline, c.cupLine), 0);
   const bedBefore = bedPieces.reduce((s, c) => s + rangeLength(c.out, c.cupLine), 0);
   const rimOriginal = cupSrc.reduce((s, p) => s + rimLength(p.outline, p), 0);
 

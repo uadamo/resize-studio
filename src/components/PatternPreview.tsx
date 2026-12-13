@@ -38,7 +38,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
       const anchor = (l: LineGeo) => (idx === 0 ? l.L : { x: (l.L.x + l.R.x) / 2, y: (l.L.y + l.R.y) / 2 });
       const wo = anchor(c.origLines.find((l) => l.key === 'waist')!);
       const wn = anchor(c.lines.find((l) => l.key === 'waist')!);
-      const bo = bbox(c.orig),
+      const bo = bbox(c.piece.outline),
         bn = bbox(c.out);
       const left = Math.min(bo.minX - wo.x, bn.minX - wn.x);
       const right = Math.max(bo.maxX - wo.x, bn.maxX - wn.x);
@@ -58,7 +58,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
     const maxY = Math.max(0, ...result.corset.map((c) => bbox(c.out).maxY - c.lines.find((l) => l.key === 'waist')!.L.y));
     let CX = 0;
     const cups = result.cups.map((c) => {
-      const bo = bbox(c.orig),
+      const bo = bbox(c.piece.outline),
         bn = bbox(c.out);
       const w = Math.max(bo.maxX - bo.minX, bn.maxX - bn.minX);
       const tx = CX - Math.min(bo.minX, bn.minX);
@@ -84,7 +84,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
     };
     for (const p of [...placed.corset, ...placed.cups]) {
       acc(p.c.out, p.tn);
-      acc(p.c.orig, p.to);
+      acc(p.c.piece.outline, p.to);
     }
     return { minX: minX - 2, minY: minY - 2, maxX: maxX + 2, maxY: maxY + 2 };
   }, [placed]);
@@ -185,7 +185,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                 <g key={c.piece.id}>
                   {showOrig && (
                     <g transform={`translate(${to.x} ${to.y})`}>
-                      <path d={pathD(c.orig)} className="orig" vectorEffect="non-scaling-stroke" />
+                      <path d={pathD(c.piece.outline)} className="orig" vectorEffect="non-scaling-stroke" />
                     </g>
                   )}
                   <g transform={`translate(${tn.x} ${tn.y})`}>

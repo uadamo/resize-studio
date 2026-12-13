@@ -120,9 +120,11 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
       <section className="card">
         <h3>Vertical lengths</h3>
         <p className="muted">
-          Measured at centre front, from the waist. The waist stays in place. Everything <b>above</b> the waist (up to the
-          top edge) is scaled by the underbust factor. Everything <b>below</b> the waist, including the hip line and the bottom
-          edge, is scaled by the upper-hip factor. The lines stay parallel and the same distance apart on every piece.
+          Measured at centre front, from the waist. The waist stays in place. The <b>underbust</b> factor only moves the cup:
+          the magenta cup line and the underbust line move toward or away from the waist, and seams that end on the cup line
+          stretch to meet it. The pieces above the waist otherwise keep their height. Everything <b>below</b> the waist,
+          including the hip line and the bottom edge, is scaled by the upper-hip factor. The lines stay parallel and the same
+          distance apart on every piece.
         </p>
         <table className="grid">
           <thead>
@@ -141,7 +143,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
               const t = m.vert[k].target != null ? m.vert[k].target! + m.vert[k].ease : null;
               return (
                 <tr key={k}>
-                  <td>{k === 'waistToUnderbust' ? 'Waist → underbust (cup start): how far above the waist' : 'Waist → upper hip: how far below the waist the upper hip is'}</td>
+                  <td>{k === 'waistToUnderbust' ? 'Waist → underbust (cup start): how far above the waist the cup starts' : 'Waist → upper hip: how far below the waist the upper hip is'}</td>
                   <td>{fmt(o)}</td>
                   <MeasureCells v={m.vert[k]} on={(v) => setM({ vert: { ...m.vert, [k]: v } })} />
                   <td>{t != null && o ? `×${(t / o).toFixed(3)}` : '—'}</td>

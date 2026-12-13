@@ -45,8 +45,10 @@ export function HelpPage() {
             sections between reference lines stay the same length.
           </li>
           <li>
-            <b>Height.</b> The waist stays in place. Distances from the waist to the underbust, upper hip and hip are scaled by the
-            vertical factors, and the parts above and below follow smoothly.
+            <b>Height.</b> The waist stays in place. Waist → underbust moves only the cup: the cup line and the underbust line move
+            toward or away from the waist, seams ending on the cup line stretch to meet it, and the rest of each piece keeps its
+            height above the waist. Below the waist everything (upper hip, hip, bottom edge) is scaled by the waist → upper hip
+            factor.
           </li>
           <li>
             <b>Smoothness.</b> Each piece is warped by one smooth (C¹) field built through the reference lines. Bézier points and their
