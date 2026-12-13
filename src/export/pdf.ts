@@ -3,7 +3,9 @@ import type { SolveResult } from '../engine/solve';
 import type { Vec } from '../engine/geom';
 import { layoutForPrint } from './layout';
 import { frameTransform, paginate, placementTransform, type PrintItem } from './paginate';
-import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
+import { DEFAULT_EXPORT, LINE_COLOR, LINE_LABEL, LINE_KEYS, type Project } from '../model/types';
+import { markPolylines } from './pieces';
+import { gapAt } from '../engine/solve';
 import { formatSize } from '../engine/sizing';
 
 const PAPER = { A4: [210, 297], Letter: [215.9, 279.4] } as const;
@@ -18,17 +20,19 @@ function hex(c: string): [number, number, number] {
  * does not fit on one page at any angle is split into parts, which are joined along numbered join lines.
  * Units in the PDF are mm; pattern units are cm.
  */
-export function exportPdf(project: Project, r: SolveResult, sa: number, paper: keyof typeof PAPER = 'A4') {
-  buildPdf(project, r, sa, paper).save(`${project.name.replace(/[^\w-]+/g, '_')}_${paper}.pdf`);
+export function exportPdf(project: Project, r: SolveResult, paper: keyof typeof PAPER = 'A4') {
+  buildPdf(project, r, paper).save(`${project.name.replace(/[^\w-]+/g, '_')}_${paper}.pdf`);
 }
 
-export function buildPdf(project: Project, r: SolveResult, sa: number, paper: keyof typeof PAPER = 'A4') {
+export function buildPdf(project: Project, r: SolveResult, paper: keyof typeof PAPER = 'A4') {
+  const opts = { ...DEFAULT_EXPORT, ...project.exportOpts };
+  const sa = opts.sa;
   const [pw, ph] = PAPER[paper];
   const margin = 10;
   const W = (pw - 2 * margin) / 10,
     H = (ph - 2 * margin) / 10; // printable area in cm
   const overlap = 1;
-  const L = layoutForPrint(r, sa);
+  const L = layoutForPrint(r, opts, maxGap(project));
   const pages = paginate(L.pieces, W, H, overlap);
   const doc = new jsPDF({ unit: 'mm', format: [pw, ph], orientation: 'portrait' });
 
@@ -41,7 +45,10 @@ export function buildPdf(project: Project, r: SolveResult, sa: number, paper: ke
     doc.text(s, margin, y);
     y += 5;
   };
-  line(`Seam allowance included: ${sa.toFixed(2)} cm (dashed line = seam line, solid = cutting line).`);
+  const saTxt = (v: number | null | undefined) => (v == null ? `${sa.toFixed(2)} cm` : `${v.toFixed(2)} cm`);
+  line(`Seam allowance included: seams ${sa.toFixed(2)} cm, top/bottom edges ${saTxt(opts.saEdges)}, centre back ${saTxt(opts.saCB)}.`);
+  line(`Dashed line = seam line, solid = cutting line. Double arrow = grainline (parallel to the selvedge).`);
+  if (opts.notches) line(`Notches mark where the reference lines cross the seams: match them when sewing.`);
   line(`Print at 100% / "actual size" and check the 10 cm test square below before cutting.`);
   line(`${pages.length} pattern page(s). Whole pieces are kept whole (some are turned to fit); a piece too large for one`);
   line(`page is split into parts: cut the part without the grey strip along its join line and lay it on the other part,`);
@@ -142,6 +149,13 @@ export function buildPdf(project: Project, r: SolveResult, sa: number, paper: ke
         doc.line(c.x - 1.5, c.y, c.x + 1.5, c.y);
         doc.line(c.x, c.y - 1.5, c.x, c.y + 1.5);
       }
+      // grainline, fold bracket, notches
+      doc.setDrawColor(0, 0, 0);
+      doc.setLineDashPattern([], 0);
+      doc.setLineWidth(0.3);
+      for (const pl of markPolylines(p)) poly(pl.map(T), false);
+      doc.setLineWidth(0.35);
+      for (const [a, b] of p.notches) poly([T(a), T(b)], false);
       // join lines with tick marks every 2 cm
       for (const j of it.joins) {
         doc.setDrawColor(37, 99, 235);
@@ -169,6 +183,11 @@ export function buildPdf(project: Project, r: SolveResult, sa: number, paper: ke
       doc.setFontSize(7);
       doc.text(p.note, lb.x, lb.y + 4, { align: 'center' });
       if (pl.turned || it.angle) doc.text('(turned to fit the page)', lb.x, lb.y + 7.5, { align: 'center' });
+      if (p.fold) {
+        const m = toMm(T({ x: (p.fold.bracket[1].x + p.fold.bracket[2].x) / 2, y: (p.fold.bracket[1].y + p.fold.bracket[2].y) / 2 }));
+        doc.setFontSize(7);
+        doc.text('PLACE ON FOLD', m.x + 2, m.y);
+      }
       for (const j of it.joins) {
         const m = toMm(F({ x: (j.a.x + j.b.x) / 2, y: (j.a.y + j.b.y) / 2 }));
         doc.setTextColor(37, 99, 235);
@@ -193,6 +212,11 @@ export function buildPdf(project: Project, r: SolveResult, sa: number, paper: ke
     doc.text(`${project.name} — page ${pi + 1} of ${pages.length}`, margin, margin - 3);
   });
   return doc;
+}
+
+/** widest lacing gap of the project (for the modesty panel) */
+export function maxGap(project: Project) {
+  return Math.max(0, ...LINE_KEYS.map((k) => gapAt(project.m, k)));
 }
 
 function itemName(it: PrintItem) {

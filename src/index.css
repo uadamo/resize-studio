@@ -623,3 +623,6 @@ details summary {
 .true-cup-outline { fill: none; stroke: #2563eb; stroke-width: 1.2; stroke-dasharray: 5 3; pointer-events: none; }
 .true-cup-rim { fill: none; stroke: #2563eb; stroke-width: 3; opacity: 0.55; pointer-events: none; }
 .legend-true { color: #2563eb; }
+
+.grainline { fill: none; stroke: #475569; stroke-width: 1; opacity: 0.8; pointer-events: none; }
+.notch { stroke: #111; stroke-width: 2; pointer-events: none; }

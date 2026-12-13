@@ -166,7 +166,7 @@ export default function App() {
         {tab === 'pattern' && <PieceEditor key="corset" kind="corset" project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'cups' && <PieceEditor key="cup" kind="cup" project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'measure' && <MeasurementsPanel onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} result={result} error={error} project={project} setProject={setProject} pushHistory={pushHistory} />}
-        {tab === 'result' && <ResultView project={project} result={result} error={error} onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} />}
+        {tab === 'result' && <ResultView project={project} setProject={setProject} result={result} error={error} onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} />}
         {tab === 'help' && <HelpPage />}
         </ErrorBoundary>
       </main>

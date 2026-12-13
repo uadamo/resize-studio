@@ -4,6 +4,7 @@ import { PatternPreview } from './PatternPreview';
 import { SolveError } from './SolveError';
 import { DEFAULT_EYELETS, LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LINE, type EyeletSettings, type LineKey, type MeasureInput, type Project } from '../model/types';
 import { lineOffsetsOf, normalize } from '../model/normalize';
+import { gapAt } from '../engine/solve';
 import { prepare } from '../engine/deform';
 import { dist } from '../engine/geom';
 import { EU_BANDS, EU_CUPS, breastModel, formatSize, sizeFromBody, cupScale } from '../engine/sizing';
@@ -79,9 +80,30 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
       <section className="card">
         <h3>Horizontal lines (full circumference)</h3>
         <p className="muted">
-          Pattern values are derived from the pieces × 2 (both halves). Enter the finished measurement you want; ease is added
-          to it (use a negative value for waist reduction). Leave empty to keep the pattern's size.
+          Pattern values are derived from the pieces × 2 (both halves). Enter the body measurement; ease is added to it (use a
+          negative value for waist reduction), and the lacing gap is taken off, so the back edges stay apart when the corset
+          is laced. Leave the measurement empty to keep the pattern's size.
         </p>
+        <div className="row">
+          <label>
+            Lacing gap at the back{' '}
+            <input
+              className="num"
+              type="number"
+              step={0.5}
+              min={0}
+              value={m.lacingGap ?? 0}
+              onChange={(e) => setM({ lacingGap: Math.max(0, +e.target.value || 0) })}
+            />{' '}
+            cm (all lines; override per line in the Gap column)
+          </label>
+        </div>
+        {(m.lacingGap ?? 0) === 0 && !Object.keys(m.lacingGapAt ?? {}).length && (
+          <p className="muted">
+            A gap of 0 means the corset closes edge to edge at the back. Makers usually leave 3–5 cm (a parallel gap is the
+            aim), so there is room to lace tighter or looser.
+          </p>
+        )}
         {derived.error && <p className="error">{derived.error}</p>}
         <table className="grid">
           <thead>
@@ -91,6 +113,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
               <th>Pattern now</th>
               <th>Measurement</th>
               <th>Ease</th>
+              <th title="Lacing gap at the back, taken off the pattern">Gap</th>
               <th>Pattern target</th>
               <th>Result</th>
             </tr>
@@ -109,7 +132,24 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
                 </td>
                 <td>{fmt(derived.circ[k])}</td>
                 <MeasureCells v={m.circ[k]} on={(v) => setM({ circ: { ...m.circ, [k]: v } })} />
-                <td>{m.circ[k].target != null ? fmt(m.circ[k].target! + m.circ[k].ease) : '—'}</td>
+                <td>
+                  <input
+                    className="num"
+                    type="number"
+                    step={0.5}
+                    min={0}
+                    value={m.lacingGapAt?.[k] ?? ''}
+                    placeholder={String(m.lacingGap ?? 0)}
+                    title="Leave empty to use the lacing gap above"
+                    onChange={(e) => {
+                      const at = { ...(m.lacingGapAt ?? {}) };
+                      if (e.target.value === '') delete at[k];
+                      else at[k] = Math.max(0, +e.target.value);
+                      setM({ lacingGapAt: at });
+                    }}
+                  />
+                </td>
+                <td>{m.circ[k].target != null ? fmt(m.circ[k].target! + m.circ[k].ease - gapAt(m, k)) : '—'}</td>
                 <td className="ok">{fmt(result?.lines.find((l) => l.key === k)?.achieved)}</td>
               </tr>
             ))}

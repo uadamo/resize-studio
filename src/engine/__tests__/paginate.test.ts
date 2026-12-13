@@ -13,7 +13,7 @@ const rectPiece = (name: string, w: number, h: number): LaidPiece => {
     { x: w, y: h },
     { x: 0, y: h },
   ];
-  return { name, note: '', seam: cut, cut, lines: [], marks: [], eyelets: [], label: { x: w / 2, y: h / 2 } };
+  return { id: name, name, note: '', seam: cut, cut, lines: [], marks: [], eyelets: [], label: { x: w / 2, y: h / 2 }, grain: [cut[0], cut[3]], notches: [] };
 };
 
 describe('print pagination', () => {
@@ -28,7 +28,7 @@ describe('print pagination', () => {
   });
   it('every placed item lies inside its page and items do not overlap', () => {
     const p = demoProject();
-    const L = layoutForPrint(solve(p), 1);
+    const L = layoutForPrint(solve(p), { sa: 1 });
     const pages = paginate(L.pieces, W, H);
     for (const pg of pages) {
       const boxes = pg.map((pl) => {

@@ -18,7 +18,7 @@ export interface EyeletLayout {
   warnings: string[];
 }
 
-function inside(poly: Vec[], p: Vec) {
+export function inside(poly: Vec[], p: Vec) {
   let c = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const a = poly[i],

@@ -1,19 +1,11 @@
 import type { SolveResult } from '../engine/solve';
-import { bbox, cubicBetween, flattenOutline, forwardIds, rimRanges } from '../engine/outline';
+import { cubicBetween, forwardIds } from '../engine/outline';
 import { evalC, type Vec } from '../engine/geom';
-import { offsetPolygon } from './offset';
-import type { Anchor, LineKey } from '../model/types';
+import { pieceGeometry, type PieceGeo } from './pieces';
+import type { Anchor, ExportOpts } from '../model/types';
 
-export interface LaidPiece {
-  name: string;
-  note: string;
-  seam: Vec[]; // seam line (flattened), placed
-  cut: Vec[]; // cutting line incl. seam allowance, placed
-  lines: { key: LineKey; a: Vec; b: Vec; ghost: boolean }[];
-  marks: Vec[][]; // highlighted ranges (cup line / rim), placed polylines
-  eyelets: { c: Vec; r: number; R: number }[]; // placed eyelet centres, hole radius, outer radius
-  label: Vec;
-}
+/** A piece placed for printing: its geometry, already moved to its place. */
+export type LaidPiece = PieceGeo;
 
 export function rangePolyline(o: Anchor[], from: string, to: string): Vec[] {
   const ids = forwardIds(o, from, to);
@@ -25,53 +17,49 @@ export function rangePolyline(o: Anchor[], from: string, to: string): Vec[] {
   return pts;
 }
 
-/** Lay out the resized pieces in rows (corset row, then cup row) for printing. */
-export function layoutForPrint(r: SolveResult, sa: number, gap = 3): { pieces: LaidPiece[]; width: number; height: number } {
+/** Lay out the resized pieces in rows (corset row, then cups and extra pieces) for printing. */
+export function layoutForPrint(r: SolveResult, opts: ExportOpts | undefined, lacingGap = 0, gap = 3): { pieces: LaidPiece[]; width: number; height: number } {
+  const geos = pieceGeometry(r, opts, lacingGap);
   const out: LaidPiece[] = [];
   let X = 0,
-    rowH = 0;
-  let Y = 0;
-  const place = (o: Anchor[], name: string, note: string, lines: LaidPiece['lines'], marks: Vec[][], eyelets: LaidPiece['eyelets'] = []) => {
-    const seam = flattenOutline(o, 0.01);
-    const cut = offsetPolygon(seam, sa);
-    const b = bbox(o);
-    const minX = Math.min(...cut.map((p) => p.x)),
-      minY = Math.min(...cut.map((p) => p.y));
-    const maxX = Math.max(...cut.map((p) => p.x)),
-      maxY = Math.max(...cut.map((p) => p.y));
-    const dx = X - minX,
-      dy = Y - minY;
-    const T = (p: Vec) => ({ x: p.x + dx, y: p.y + dy });
-    out.push({
-      name,
-      note,
-      seam: seam.map(T),
-      cut: cut.map(T),
-      lines: lines.map((l) => ({ ...l, a: T(l.a), b: T(l.b) })),
-      marks: marks.map((m) => m.map(T)),
-      eyelets: eyelets.map((e) => ({ ...e, c: T(e.c) })),
-      label: T({ x: (b.minX + b.maxX) / 2, y: b.minY + (b.maxY - b.minY) * 0.42 }),
-    });
+    rowH = 0,
+    Y = 0,
+    width = 0;
+  const corsetIds = new Set(r.corset.map((c) => c.piece.id));
+  let row = 0;
+  for (const g of geos) {
+    const thisRow = corsetIds.has(g.id) ? 0 : 1;
+    if (thisRow !== row) {
+      width = Math.max(width, X - gap);
+      X = 0;
+      Y += rowH + gap;
+      rowH = 0;
+      row = thisRow;
+    }
+    const minX = Math.min(...g.cut.map((p) => p.x)),
+      minY = Math.min(...g.cut.map((p) => p.y));
+    const maxX = Math.max(...g.cut.map((p) => p.x)),
+      maxY = Math.max(...g.cut.map((p) => p.y));
+    out.push(movePiece(g, { x: X - minX, y: Y - minY }));
     X += maxX - minX + gap;
     rowH = Math.max(rowH, maxY - minY);
+  }
+  width = Math.max(width, X - gap);
+  return { pieces: out, width, height: Y + rowH };
+}
+
+export function movePiece(g: PieceGeo, d: Vec): PieceGeo {
+  const T = (p: Vec) => ({ x: p.x + d.x, y: p.y + d.y });
+  return {
+    ...g,
+    seam: g.seam.map(T),
+    cut: g.cut.map(T),
+    lines: g.lines.map((l) => ({ ...l, a: T(l.a), b: T(l.b) })),
+    marks: g.marks.map((m) => m.map(T)),
+    eyelets: g.eyelets.map((e) => ({ ...e, c: T(e.c) })),
+    label: T(g.label),
+    grain: [T(g.grain[0]), T(g.grain[1])],
+    fold: g.fold && { bracket: g.fold.bracket.map(T), edge: [T(g.fold.edge[0]), T(g.fold.edge[1])] },
+    notches: g.notches.map(([a, b]) => [T(a), T(b)] as [Vec, Vec]),
   };
-  for (const c of r.corset) {
-    const e = r.eyelets?.pieceId === c.piece.id ? r.eyelets : undefined;
-    place(
-      c.out,
-      c.piece.name,
-      e ? `Cut 2 (mirror) · ${e.centers.length} eyelets, ${e.pitch.toFixed(2)} cm apart` : 'Cut 2 (mirror)',
-      c.lines.map((l) => ({ key: l.key, a: l.L, b: l.R, ghost: l.ghostL || l.ghostR })),
-      c.cupLine ? [rangePolyline(c.out, c.cupLine.from, c.cupLine.to)] : [],
-      e ? e.centers.map((p) => ({ c: p, r: e.holeR, R: e.outerR })) : [],
-    );
-  }
-  const width1 = X;
-  if (r.cups.length) {
-    X = 0;
-    Y += rowH + gap;
-    rowH = 0;
-    for (const c of r.cups) place(c.out, c.piece.name, 'Cut 2 (mirror)', [], rimRanges(c.piece).map((rr) => rangePolyline(c.out, rr.from, rr.to)));
-  }
-  return { pieces: out, width: Math.max(width1, X) - gap, height: Y + rowH };
 }

@@ -1,10 +1,12 @@
 import type { SolveResult } from '../engine/solve';
 import { layoutForPrint } from './layout';
-import { LINE_COLOR, LINE_LABEL } from '../model/types';
+import { DEFAULT_EXPORT, LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
+import { markPolylines } from './pieces';
+import { maxGap } from './pdf';
 import type { Vec } from '../engine/geom';
 
-export function exportSvgString(r: SolveResult, sa: number): string {
-  const L = layoutForPrint(r, sa);
+export function exportSvgString(project: Project, r: SolveResult): string {
+  const L = layoutForPrint(r, { ...DEFAULT_EXPORT, ...project.exportOpts }, maxGap(project));
   const pad = 1;
   const W = L.width + 2 * pad,
     H = L.height + 2 * pad;
@@ -17,6 +19,12 @@ export function exportSvgString(r: SolveResult, sa: number): string {
     for (const l of p.lines)
       body += `<polyline points="${pts([l.a, l.b])}" stroke="${LINE_COLOR[l.key]}" stroke-width="0.03" stroke-dasharray="${l.ghost ? '0.1 0.1' : '0.4 0.1 0.1 0.1'}"/><text x="${(l.a.x + pad + 0.1).toFixed(2)}" y="${(l.a.y + pad - 0.1).toFixed(2)}" font-size="0.6" fill="${LINE_COLOR[l.key]}">${LINE_LABEL[l.key]}</text>`;
     for (const m of p.marks) body += `<polyline points="${pts(m)}" fill="none" stroke="#db2777" stroke-width="0.06"/>`;
+    for (const pl of markPolylines(p)) body += `<polyline points="${pts(pl)}" fill="none" stroke="#000" stroke-width="0.03"/>`;
+    for (const [a, b] of p.notches) body += `<polyline points="${pts([a, b])}" fill="none" stroke="#000" stroke-width="0.04"/>`;
+    if (p.fold) {
+      const m = { x: (p.fold.bracket[1].x + p.fold.bracket[2].x) / 2, y: (p.fold.bracket[1].y + p.fold.bracket[2].y) / 2 };
+      body += `<text x="${(m.x + pad + 0.3).toFixed(2)}" y="${(m.y + pad).toFixed(2)}" font-size="0.5">PLACE ON FOLD</text>`;
+    }
     for (const e of p.eyelets) {
       const x = (e.c.x + pad).toFixed(3),
         y = (e.c.y + pad).toFixed(3);

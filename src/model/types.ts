@@ -72,6 +72,10 @@ export interface Piece {
   rimParts?: Range[];
   /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
   cupSeams?: { label: string; range: Range }[];
+  /** grainline direction, degrees from vertical (perpendicular to the waist line); positive = clockwise */
+  grain?: number;
+  /** first corset piece only: cut on the fold along its centre-front edge (no seam allowance there) */
+  cutOnFold?: boolean;
   /** corset pieces: hand-shaped curves of the resized outline, keyed "fromId>toId" (see engine/curveEdits) */
   curveEdits?: Record<string, CurveEdit>;
 }
@@ -124,6 +128,10 @@ export interface Measurements {
   sizeSystem: SizeSystem;
   smoothGradedStraights: boolean;
   trueSeams: boolean;
+  /** lacing gap left open at centre back when the corset is worn (cm, full gap, both halves together) */
+  lacingGap?: number;
+  /** per-line lacing gap overrides (for a deliberately shaped gap); missing = lacingGap */
+  lacingGapAt?: Partial<Record<LineKey, number>>;
 }
 
 export type LineOffsets = { underbust: number; upperHip: number; hip: number };
@@ -152,6 +160,16 @@ export const DEFAULT_EYELETS: EyeletSettings = {
   endMargin: 1.5,
 };
 
+/** Cutting options (seam allowances in cm). */
+export interface ExportOpts {
+  sa: number; // seams
+  saEdges?: number | null; // top and bottom edges (null = same as seams; 0 for bound edges)
+  saCB?: number | null; // centre back edge (null = same as seams)
+  notches?: boolean;
+  modesty?: boolean; // add a modesty panel piece
+}
+export const DEFAULT_EXPORT: ExportOpts = { sa: 0.5, saEdges: null, saCB: null, notches: true, modesty: false };
+
 export interface Project {
   version: 1;
   name: string;
@@ -163,5 +181,6 @@ export interface Project {
   eyelets?: EyeletSettings;
   /** seams kept as mirror images of each other: keys "leftPieceId>rightPieceId" of neighbouring corset pieces */
   seamLocks?: string[];
+  exportOpts?: ExportOpts;
   m: Measurements;
 }

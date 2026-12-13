@@ -153,3 +153,16 @@ describe('cup follows the cup line', () => {
     expect(r.cups.every((c) => c.trueSize && c.trueSize.length === c.out.length)).toBe(true);
   });
 });
+
+describe('lacing gap', () => {
+  it('takes the gap off every line that has a measurement', () => {
+    const p = demoProject();
+    const r = solve({ ...p, m: { ...p.m, lacingGap: 5, lacingGapAt: { hip: 3 } } });
+    for (const l of r.lines) {
+      const inp = p.m.circ[l.key];
+      if (inp.target == null) continue;
+      const g = l.key === 'hip' ? 3 : 5;
+      expect(l.achieved).toBeCloseTo(inp.target + inp.ease - g, 1);
+    }
+  });
+});

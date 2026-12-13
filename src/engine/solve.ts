@@ -104,6 +104,12 @@ export interface SolveResult {
 
 const lineLen = (l: LineGeo) => dist(l.L, l.R);
 
+/** Lacing gap at a line: the corset is made this much smaller than the body (plus ease) so the back stays open. */
+export function gapAt(m: Project['m'], k: LineKey): number {
+  const g = m.lacingGapAt?.[k] ?? m.lacingGap ?? 0;
+  return Number.isFinite(g) ? Math.max(0, g) : 0;
+}
+
 export function solve(project: Project): SolveResult {
   const warnings: string[] = [];
   const { m } = project;
@@ -144,7 +150,7 @@ export function solve(project: Project): SolveResult {
   for (const k of keys) {
     C0[k] = 2 * preps.reduce((s, p) => s + lineLen(lineOf(p, k)), 0);
     const inp = m.circ[k];
-    C1[k] = inp.target != null && inp.target > 0 ? inp.target + inp.ease : C0[k]!;
+    C1[k] = inp.target != null && inp.target > 0 ? inp.target + inp.ease - gapAt(m, k) : C0[k]!;
   }
 
   // ---- distribution of additions over seams

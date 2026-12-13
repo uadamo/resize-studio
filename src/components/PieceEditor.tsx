@@ -27,6 +27,7 @@ import {
   splitSegment,
 } from '../engine/outline';
 import { add, dist, len, mul, norm, sub, type Vec } from '../engine/geom';
+import { arrowHead, grainLine } from '../export/pieces';
 import { compareSeam, isLocked, matchSeam, syncLockedSeams, unlockSeam } from '../model/seams';
 import type { SeamCompare } from '../engine/seamMatch';
 import { compose, flipXAbout, lineOffsetsOf, rotationAbout, scaleAbout, transformPiece, waistYOf, withDefaults } from '../model/normalize';
@@ -572,6 +573,12 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                       <path d={pathD(piece.outline)} className="hit" data-k="seg" strokeWidth={10 / view.s} />
                     </>
                   )}
+                  {piece.outline.length >= 3 && (() => {
+                    const [ga, gb] = grainLine(piece.outline, piece.grain ?? 0, kind === 'corset' ? 0.55 : 0.5);
+                    return [[ga, gb], arrowHead(gb, ga), arrowHead(ga, gb)].map((pl, i) => (
+                      <polyline key={`gr${i}`} points={pl.map((q) => `${q.x},${q.y}`).join(' ')} className="grainline" vectorEffect="non-scaling-stroke" />
+                    ));
+                  })()}
                   {kind === 'corset' && showPartner && (
                     <g className="partner-edges">
                       {seamCmp.left && <polyline points={seamCmp.left.aOnB.map((q) => `${q.x},${q.y}`).join(' ')} className="partner-edge" vectorEffect="non-scaling-stroke" />}
@@ -714,6 +721,37 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               {pieceIndex === 0 ? ' — left edge is centre front' : ''}
               {pieceIndex === list.length - 1 ? ' — right edge is centre back' : ''}
             </p>
+          )}
+          <div className="row wrap">
+            <label title="Grainline direction, degrees from vertical (perpendicular to the waist line)">
+              Grainline <NumIn v={piece.grain ?? 0} on={(v) => commit((p) => ({ ...p, grain: v }))} />°
+            </label>
+            <button onClick={() => commit((p) => ({ ...p, grain: 0 }))} title="Perpendicular to the waist line">
+              Vertical
+            </button>
+            {kind === 'corset' && piece.corners && (
+              <button
+                title="Parallel to the centre-front-side (left) edge"
+                onClick={() =>
+                  commit((p) => {
+                    const c = piece.corners!;
+                    const a = p.outline.find((x) => x.id === c.tl),
+                      b = p.outline.find((x) => x.id === c.bl);
+                    if (!a || !b) return p;
+                    const g = (Math.atan2(-(b.x - a.x), b.y - a.y) * 180) / Math.PI;
+                    return { ...p, grain: Math.round(g * 10) / 10 };
+                  })
+                }
+              >
+                Along left edge
+              </button>
+            )}
+          </div>
+          {kind === 'corset' && pieceIndex === 0 && (
+            <label className="check">
+              <input type="checkbox" checked={!!piece.cutOnFold} onChange={(e) => commit((p) => ({ ...p, cutOnFold: e.target.checked }))} /> Cut on the
+              fold at centre front (no busk; no seam allowance on that edge)
+            </label>
           )}
 
           <h4>Scan</h4>

@@ -5,16 +5,17 @@ import type { CurveEdit } from '../model/types';
 import { Canvas } from './Canvas';
 import type { SolveResult } from '../engine/solve';
 import type { LineGeo } from '../engine/deform';
-import { bbox, flattenOutline, forwardIds, openPathD, pathD, rimRanges } from '../engine/outline';
-import { LINE_COLOR, type Anchor } from '../model/types';
-import { offsetPolygon } from '../export/offset';
+import { bbox, forwardIds, openPathD, pathD, rimRanges } from '../engine/outline';
+import { LINE_COLOR, type Anchor, type ExportOpts } from '../model/types';
+import { markPolylines, pieceGeometry, type PieceGeo } from '../export/pieces';
 
 interface Props {
   result: SolveResult;
   showOrig?: boolean;
   showLines?: boolean;
   showSa?: boolean;
-  sa?: number;
+  /** cutting options: seam allowances, notches */
+  exportOpts?: ExportOpts;
   /** draw the cup scaled by bra size alone over the fitted cup */
   showTrueCup?: boolean;
   /** enable hand-shaping of the resized curves between fixed points */
@@ -26,7 +27,7 @@ interface Props {
 type Sel = { pieceId: string; key: string } | null;
 
 /** Canvas showing the resized pieces (solid) over the original ones (grey, dashed). */
-export function PatternPreview({ result, showOrig = true, showLines = true, showSa = false, sa = 0, showTrueCup = false, editCurves = false, onEditStart, onEdits }: Props) {
+export function PatternPreview({ result, showOrig = true, showLines = true, showSa = false, exportOpts, showTrueCup = false, editCurves = false, onEditStart, onEdits }: Props) {
   const [sel, setSel] = useState<Sel>(null);
   const drag = useRef<{ pieceId: string; key: string; end: 'a' | 'b' } | null>(null);
   // piece positions are frozen while dragging so the layout does not shift under the mouse
@@ -70,6 +71,14 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
     });
     return { corset, cups };
   }, [result]);
+
+  const geo = useMemo(() => {
+    try {
+      return new Map(pieceGeometry(result, exportOpts).map((g) => [g.id, g]));
+    } catch {
+      return new Map<string, PieceGeo>();
+    }
+  }, [result, exportOpts]);
 
   const fit = useMemo(() => {
     if (!placed) return null;
@@ -191,15 +200,18 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                     </g>
                   )}
                   <g transform={`translate(${tn.x} ${tn.y})`}>
-                    {showSa && sa > 0 && (
-                      <polygon
-                        points={offsetPolygon(flattenOutline(c.out, 0.02), sa)
-                          .map((p) => `${p.x},${p.y}`)
-                          .join(' ')}
-                        className="sa"
-                        vectorEffect="non-scaling-stroke"
-                      />
+                    {showSa && geo.get(c.piece.id) && (
+                      <g>
+                        <polygon points={geo.get(c.piece.id)!.cut.map((p) => `${p.x},${p.y}`).join(' ')} className="sa" vectorEffect="non-scaling-stroke" />
+                        {geo.get(c.piece.id)!.notches.map(([a, b], i) => (
+                          <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="notch" vectorEffect="non-scaling-stroke" />
+                        ))}
+                      </g>
                     )}
+                    {geo.get(c.piece.id) &&
+                      markPolylines(geo.get(c.piece.id)!).map((pl, i) => (
+                        <polyline key={`g${i}`} points={pl.map((p) => `${p.x},${p.y}`).join(' ')} className="grainline" vectorEffect="non-scaling-stroke" />
+                      ))}
                     <path d={pathD(c.out)} className="newpiece" vectorEffect="non-scaling-stroke" />
                     {ghosts.map((g, i) => (
                       <line key={i} x1={g.a.x} y1={g.a.y} x2={g.b.x} y2={g.b.y} className="ghost-ext" vectorEffect="non-scaling-stroke" />

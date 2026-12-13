@@ -2,23 +2,38 @@ import { useState } from 'react';
 import { PatternPreview } from './PatternPreview';
 import { SolveError } from './SolveError';
 import type { SolveResult } from '../engine/solve';
-import { LINE_COLOR, LINE_LABEL, VERT_LABEL, type Project } from '../model/types';
+import { DEFAULT_EXPORT, LINE_COLOR, LINE_LABEL, VERT_LABEL, type ExportOpts, type Project } from '../model/types';
 import { formatSize } from '../engine/sizing';
 
 import { download, exportSvgString } from '../export/svg';
 
 interface Props {
   project: Project;
+  setProject: (p: Project) => void;
   result: SolveResult | null;
   error: string | null;
   onUndo?: () => void;
   onResetCurves?: () => void;
 }
 
-export function ResultView({ project, result, error, onUndo, onResetCurves }: Props) {
+export function ResultView({ project, setProject, result, error, onUndo, onResetCurves }: Props) {
   const [showOrig, setShowOrig] = useState(true);
   const [showLines, setShowLines] = useState(true);
-  const [sa, setSa] = useState(0.5);
+  const opts = { ...DEFAULT_EXPORT, ...project.exportOpts };
+  const sa = opts.sa;
+  const setOpts = (patch: Partial<ExportOpts>) => setProject({ ...project, exportOpts: { ...opts, ...patch } });
+  const optNum = (v: number | null | undefined, on: (v: number | null) => void, title: string) => (
+    <input
+      className="num"
+      type="number"
+      step={0.1}
+      min={0}
+      value={v ?? ''}
+      placeholder={String(sa)}
+      title={title}
+      onChange={(e) => on(e.target.value === '' ? null : Math.max(0, +e.target.value))}
+    />
+  );
   const [showSa, setShowSa] = useState(false);
   const [paper, setPaper] = useState<'A4' | 'Letter'>('A4');
 
@@ -46,19 +61,31 @@ export function ResultView({ project, result, error, onUndo, onResetCurves }: Pr
           </label>
           <span className="sep" />
           <label>
-            Seam allowance <input className="num" type="number" step={0.1} min={0} value={sa} onChange={(e) => setSa(Math.max(0, +e.target.value))} /> cm
+            Seam allowance <input className="num" type="number" step={0.1} min={0} value={sa} onChange={(e) => setOpts({ sa: Math.max(0, +e.target.value) })} /> cm
+          </label>
+          <label title="Top and bottom edges; 0 if they will be bound">
+            edges {optNum(opts.saEdges, (v) => setOpts({ saEdges: v }), 'Top and bottom edges (empty = same as seams, 0 = bound edge)')}
+          </label>
+          <label>
+            CB {optNum(opts.saCB, (v) => setOpts({ saCB: v }), 'Centre back edge (empty = same as seams)')}
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={!!opts.notches} onChange={(e) => setOpts({ notches: e.target.checked })} /> Notches
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={!!opts.modesty} onChange={(e) => setOpts({ modesty: e.target.checked })} /> Modesty panel
           </label>
           <select value={paper} onChange={(e) => setPaper(e.target.value as 'A4' | 'Letter')}>
             <option>A4</option>
             <option>Letter</option>
           </select>
-          <button className="primary" onClick={() => import('../export/pdf').then((m) => m.exportPdf(project, r, sa, paper))}>
+          <button className="primary" onClick={() => import('../export/pdf').then((m) => m.exportPdf(project, r, paper))}>
             Download PDF (1:1, tiled)
           </button>
-          <button onClick={() => download(`${project.name.replace(/[^\w-]+/g, '_')}.svg`, exportSvgString(r, sa), 'image/svg+xml')}>SVG</button>
+          <button onClick={() => download(`${project.name.replace(/[^\w-]+/g, '_')}.svg`, exportSvgString(project, r), 'image/svg+xml')}>SVG</button>
         </div>
         <div className="tool-help">Drag with the left mouse button to measure. Scroll to zoom; right-drag to pan. Original (grey, dashed) and new pieces are aligned on the waist line.</div>
-        <PatternPreview result={r} showOrig={showOrig} showLines={showLines} showSa={showSa} sa={sa} showTrueCup={!!project.m.showTrueCup} />
+        <PatternPreview result={r} showOrig={showOrig} showLines={showLines} showSa={showSa} exportOpts={opts} showTrueCup={!!project.m.showTrueCup} />
       </section>
       <aside className="report">
         {r.warnings.length > 0 && (
