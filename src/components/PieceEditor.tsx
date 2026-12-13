@@ -53,6 +53,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
   const [tool, setTool] = useState<Tool>('select');
   const [calib, setCalib] = useState<Vec[]>([]);
   const drag = useRef<DragState | null>(null);
+  const viewScale = useRef(10); // px per cm of the canvas, for pixel-based thresholds
   const fileImg = useRef<HTMLInputElement>(null);
   const fileSvg = useRef<HTMLInputElement>(null);
   const [svgTarget, setSvgTarget] = useState<'replace' | 'new'>('new');
@@ -298,7 +299,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
         outline: pc.outline.map((a) => {
           if (a.id !== d.id) return a;
           const h = sub(p, a);
-          if (len(h) < 0.15) return { ...a, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false };
+          if (len(h) * viewScale.current < 6) return { ...a, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false };
           return { ...a, hout: h, hin: mul(h, -1), smooth: true };
         }),
       }));
@@ -537,6 +538,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
             cursor={tool === 'hand' ? 'grab' : tool === 'pen' || tool === 'calibrate' || tool === 'align' ? 'crosshair' : tool === 'image' ? 'move' : 'default'}
           >
             {(view) => {
+              viewScale.current = view.s;
               const r = 4.5 / view.s;
               return (
                 <g>

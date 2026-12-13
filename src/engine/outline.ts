@@ -297,3 +297,34 @@ export function pieceHasGeometry(p: Piece) {
 }
 
 export { dist };
+
+/**
+ * Segments whose control handles lie (almost) on the straight line between their end points look
+ * straight but are stored as curves (common in SVG exports, or from a slightly dragged pen click).
+ * Turn them into true straight segments (zero handles) so resizing keeps them straight.
+ */
+export function straightenNearlyStraight(o: Anchor[], tol = 0.03): Anchor[] {
+  const out = cloneOutline(o);
+  const n = out.length;
+  for (let i = 0; i < n; i++) {
+    if (segStraight(out, i)) continue;
+    const c = segment(out, i);
+    const ch = sub(c[3], c[0]);
+    const L = Math.hypot(ch.x, ch.y);
+    if (L < 1e-6) continue;
+    const nx = -ch.y / L,
+      ny = ch.x / L;
+    const off = (p: Vec) => Math.abs((p.x - c[0].x) * nx + (p.y - c[0].y) * ny);
+    const along = (p: Vec) => ((p.x - c[0].x) * ch.x + (p.y - c[0].y) * ch.y) / (L * L);
+    const ok = (p: Vec) => off(p) <= Math.max(tol, 0.002 * L) && along(p) > -0.05 && along(p) < 1.05;
+    if (ok(c[1]) && ok(c[2])) {
+      const a = out[i],
+        b = out[(i + 1) % n];
+      a.hout = { x: 0, y: 0 };
+      b.hin = { x: 0, y: 0 };
+      a.smooth = false;
+      b.smooth = false;
+    }
+  }
+  return out;
+}

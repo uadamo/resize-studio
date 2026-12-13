@@ -2,7 +2,7 @@ import type { Anchor, Corners, LineKey, Piece } from '../model/types';
 import { dist, isStraightC, lengthC, mul, norm, sub, type Vec } from './geom';
 import { clampedSpline, pchip } from './interp';
 import {
-  cloneOutline,
+  straightenNearlyStraight,
   cubicBetween,
   guessCorners,
   indexOfId,
@@ -45,7 +45,7 @@ export const lineIdL = (k: LineKey) => `L:${k}`;
 export const lineIdR = (k: LineKey) => `R:${k}`;
 
 export function prepare(piece: Piece, opts: PrepareOpts): Prepared {
-  let o = cloneOutline(piece.outline);
+  let o = straightenNearlyStraight(piece.outline);
   const alias: Record<string, string> = {};
   const corners = piece.corners ?? guessCorners(o);
   if (!corners) throw new Error(`${piece.name}: outline needs at least 4 points`);

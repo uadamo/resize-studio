@@ -1,6 +1,6 @@
 import svgpath from 'svgpath';
 import type { Anchor } from '../model/types';
-import { newId, signedArea, flattenOutline } from '../engine/outline';
+import { newId, signedArea, flattenOutline, straightenNearlyStraight } from '../engine/outline';
 import { dist, len, dot, type Vec } from '../engine/geom';
 
 type Seg = { p0: Vec; c1: Vec; c2: Vec; p3: Vec; straight: boolean };
@@ -164,6 +164,8 @@ export function segsToAnchors(segsIn: Seg[]): Anchor[] {
       lo = len(a.hout);
     if (li > 1e-6 && lo > 1e-6 && dot(a.hin, a.hout) / (li * lo) < -0.9994) a.smooth = true;
   }
+  const straightened = straightenNearlyStraight(anchors, 0.005);
+  anchors.splice(0, anchors.length, ...straightened);
   // normalise winding to clockwise on screen (y down → positive area)
   if (signedArea(flattenOutline(anchors, 0.2)) < 0) {
     return anchors
