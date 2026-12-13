@@ -26,6 +26,9 @@ function geometry(m: Mesh3, mirror: boolean) {
 const lineObj = (pts: V3[], color: string, mirror: boolean) =>
   new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
 
+const COMMON_COLORS = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb', '#be123c'];
+const lineColor = (a: { commonLines: { label: string }[] }, label: string) => COMMON_COLORS[[...new Set(a.commonLines.map((l) => l.label))].indexOf(label) % COMMON_COLORS.length];
+
 const CUP_FABRIC = ['#f1dcd2', '#e6cabd', '#f6e8e1', '#dcbcad'];
 
 export default function Corset3D({ project, setProject, result, error }: Props) {
@@ -136,7 +139,7 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
           g.add(new THREE.Mesh(geometry(cp.mesh, mirror), mat));
           g.add(lineObj(cp.outline, '#5b4a42', mirror));
         });
-        if (asm.middleSeam.length > 1) g.add(lineObj(asm.middleSeam, '#0d9488', mirror));
+        asm.commonLines.forEach((l) => l.pts.length > 1 && g.add(lineObj(l.pts, lineColor(asm, l.label), mirror)));
       } else if (showCup && asm.cup) {
         const mat = new THREE.MeshStandardMaterial({ color: '#f3e6df', roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 0.95 });
         g.add(new THREE.Mesh(geometry(asm.cup, mirror), mat));
@@ -171,8 +174,7 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
     }
   }, [asm, both, showLines, showCup, wire]);
 
-  const lowerCups = project.cupPieces.filter((p) => p.rim);
-  const cfCup = lowerCups.length > 1 ? (cupSwap ? lowerCups[lowerCups.length - 1] : lowerCups[0]) : undefined;
+  const cfCup = asm && asm.cupPieces.filter((c) => c.role === 'lower').length > 1 ? asm.cfPiece : undefined;
 
   const resetView = () => {
     if (view.current) view.current.framed = false;
@@ -200,7 +202,7 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
         </label>
         {cfCup && (
           <span>
-            Cup piece at centre front: <b>{cfCup.name}</b>{' '}
+            Cup piece at centre front: <b>{cfCup}</b>{' '}
             <button onClick={() => setProject({ ...project, cupSwap: !cupSwap })} title="Switch which lower cup piece sits at centre front">
               Switch inner / outer
             </button>
@@ -213,7 +215,7 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
       {asm && (
         <div className="view3d-info">
           <span>
-            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces along the cup line, the upper piece on their middle seam (teal). If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
+            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces along the cup line, joined along their common lines, and the upper piece hung from the line it shares with them (e.g. the middle seam). If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
           </span>
           {asm.girth.length > 0 && (
             <span className="view3d-girth">
@@ -223,7 +225,12 @@ export default function Corset3D({ project, setProject, result, error }: Props) 
                 </span>
               ))}
               {gap > 0 && <span>(incl. {gap.toFixed(1)} cm lacing gap)</span>}
-              {asm.cupPieces.length > 0 && asm.middleSeam.length > 1 && <span style={{ color: '#0d9488' }}>Middle seam</span>}
+              {asm.cupPieces.length > 0 &&
+                [...new Set(asm.commonLines.map((l) => l.label))].map((l) => (
+                  <span key={l} style={{ color: lineColor(asm, l) }}>
+                    {l}
+                  </span>
+                ))}
               {asm.cup && <span>Breast projection {asm.cup.height.toFixed(1)} cm{asm.cup.full ? ' · the cup pieces cover the whole modelled breast' : ''}</span>}
             </span>
           )}

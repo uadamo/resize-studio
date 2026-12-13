@@ -21,9 +21,10 @@ export function HelpPage() {
           <li>
             <b>Cup pattern.</b> Add the pieces of one cup with the rim at the bottom. Mark the rim on each piece (the edges that are sewn
             to the cup line). If the rim on a piece is made of separate edges, use "Add edge as part of rim" for each extra edge. All
-            rim edges of all pieces together should be as long as the corset's cup line. For a cup with an upper piece over two
-            lower pieces, mark the <b>middle seam</b>: the top edge of each lower piece and the bottom edge of the upper piece.
-            They are sewn as one seam, so the lower pieces' edges should add up to the upper piece's edge (this is checked).
+            rim edges of all pieces together should be as long as the corset's cup line. Under <b>Common lines</b>, name the edges that are sewn together, using the same name on
+            every piece. A line can have several edges on one side. For example, "middle seam" can be the top edges of the two
+            lower pieces and the bottom edge of the upper piece, and "side seam" the edge between the two lower pieces. The two
+            sides of each line must be the same length (this is checked), and the 3D view joins the pieces along them.
           </li>
           <li>
             <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
@@ -45,7 +46,8 @@ export function HelpPage() {
             <b>3D view.</b> The resized pieces sewn together, as an approximate model: at every height the pieces are laid side by
             side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
             breast is a dome over the cup line, as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces
-            side by side along the cup line, the upper piece hung from their joined middle seam. <i>Switch inner / outer</i> changes
+            side by side along the cup line and joined along their common lines; the upper piece hangs from the line it shares
+            with them. <i>Switch inner / outer</i> changes
             which lower piece sits at centre front. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
             proportions, not fit.
           </li>

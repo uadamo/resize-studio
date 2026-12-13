@@ -5,6 +5,7 @@ import { cubicBetween, flattenOutline, forwardIds, indexOfId, rimRanges, signedA
 import { evalC, type Vec } from './geom';
 import { inside } from './eyelets';
 import { breastModel } from './sizing';
+import { commonEdges } from '../model/commonLines';
 
 /**
  * Builds an approximate 3D picture of the sewn corset (one half; the viewer mirrors it).
@@ -38,8 +39,10 @@ export interface Assembly {
   cup?: Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3 };
   /** the cup pieces placed on the breast: lower pieces along the cup line, upper pieces on the middle seam */
   cupPieces: CupPiece3[];
-  /** the middle seam where the lower and upper cup pieces meet */
-  middleSeam: V3[];
+  /** common lines between cup pieces, on the breast */
+  commonLines: { label: string; pts: V3[] }[];
+  /** the lower cup piece at centre front */
+  cfPiece?: string;
   eyelets: { c: V3; n: V3; R: number }[];
   /** full circumference (both halves + lacing gap) at each reference line, measured on the model */
   girth: { key: LineKey; cm: number }[];
@@ -278,7 +281,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       hMax: yw - Math.min(...ys),
     });
   }
-  const empty: Assembly = { pieces: [], cupPieces: [], middleSeam: [], lines: [], cupLine: [], eyelets: [], girth: [], bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } } };
+  const empty: Assembly = { pieces: [], cupPieces: [], commonLines: [], lines: [], cupLine: [], eyelets: [], girth: [], bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } } };
   if (!ps.length) return empty;
 
   // height grid
@@ -395,7 +398,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   const cr = r.cup;
   const projection = cr ? (cr.scale?.m1.projection ?? breastModel(cr.originalSize).projection) : undefined;
   const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
-  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, !!opts.cupSwap, cell) : { pieces: [], middle: [] };
+  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, !!opts.cupSwap, cell) : { pieces: [], lines: [] as { label: string; pts: V3[] }[], cf: undefined as string | undefined };
   const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
@@ -415,7 +418,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   };
   if (cup) for (let k = 0; k < cup.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cup.positions[k + 2]);
   for (const cp of placed.pieces) for (let k = 0; k < cp.mesh.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cp.mesh.positions[k + 2]);
-  return { pieces, lines, cupLine, cup, cupPieces: placed.pieces, middleSeam: placed.middle, eyelets, girth, bounds };
+  return { pieces, lines, cupLine, cup, cupPieces: placed.pieces, commonLines: placed.lines, cfPiece: placed.cf, eyelets, girth, bounds };
 }
 
 // ---------------------------------------------------------------- cup dome
@@ -679,70 +682,110 @@ const leftToRight = (pl: Vec[]) => (pl.length > 1 && pl[0].x > pl[pl.length - 1]
  * fills the band between its part of the cup line and its part of that line exactly, so neighbours meet. The upper
  * pieces (a middle seam, no rim) are hung from that line and go up the breast by their distance from it.
  */
-/** the direction away from the cup line's dip (up the breast), in body-surface coordinates */
-function upOf(rim: Vec[]): Vec {
-  const p0 = rim[0],
-    p1 = rim[rim.length - 1];
-  const span = Math.hypot(p1.x - p0.x, p1.y - p0.y) || 1;
-  const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-  let up = { x: -(p1.y - p0.y) / span, y: (p1.x - p0.x) / span };
-  const side = (q: Vec) => (q.x - mid.x) * up.x + (q.y - mid.y) * up.y;
-  if (Math.max(...rim.map(side)) > -Math.min(...rim.map(side))) up = { x: -up.x, y: -up.y };
-  return up;
-}
-
-function placeCupPieces(r: SolveResult, rim: Vec[], surf: Surf, swap: boolean, cell: number): { pieces: CupPiece3[]; middle: V3[] } {
+/**
+ * Lays the cup pieces on the breast, joined along their common lines.
+ *
+ * Lower pieces (those with a rim) go side by side along the cup line. Common lines shared by two lower pieces decide
+ * their order and which way round each one goes (the shared edge between them); `swap` mirrors the arrangement, so the
+ * other end piece sits at centre front. Each lower piece is first hung from its rim (see `hanger`); then the two edges
+ * of each shared line are pulled onto one curve (the average of where they landed) and the rest of the piece follows
+ * smoothly, so neighbours meet. Lines shared between lower and upper pieces (e.g. the middle seam) are built from the
+ * lower pieces' edges, joined end to end, and the upper pieces are hung from them.
+ */
+function placeCupPieces(r: SolveResult, rim: Vec[], surf: Surf, swap: boolean, cell: number): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; cf?: string } {
+  type CR = (typeof r.cups)[number];
+  type Edge = { label: string; pl: Vec[] }; // pattern polyline in the piece's work coordinates
   const rangePl = (o: Anchor[], from: string, to: string) => (indexOfId(o, from) >= 0 && indexOfId(o, to) >= 0 ? idsPolyline(o, forwardIds(o, from, to), 10) : []);
-  const lower = r.cups.filter((c) => rimRanges(c.piece).length);
-  if (swap) lower.reverse();
-  const upper = r.cups.filter((c) => !rimRanges(c.piece).length && c.piece.middleSeam);
-  if (!lower.length) return { pieces: [], middle: [] };
+  const mirrorPl = (pl: Vec[], m: boolean) => (m ? pl.map((q) => ({ x: -q.x, y: q.y })) : pl);
+  const centroidX = (pl: Vec[]) => pl.reduce((t, q) => t + q.x, 0) / (pl.length || 1);
+  const rimRaw = (c: CR) => rimRanges(c.piece).map((rr) => rangePl(c.out, rr.from, rr.to)).filter((pl) => pl.length > 1);
+  const edgesRaw = (c: CR) => commonEdges(c.piece).map((e) => ({ label: e.label, pl: rangePl(c.out, e.range.from, e.range.to) })).filter((e) => e.pl.length > 1);
+
+  // ---- order and orientation of the lower pieces
+  const lowerAll = r.cups.filter((c) => rimRaw(c).length);
+  if (!lowerAll.length) return { pieces: [], lines: [] };
+  const labelsOf = (c: CR) => new Set(edgesRaw(c).map((e) => e.label));
+  // a line joins two lower pieces side by side when exactly those two pieces have it (one edge each)
+  const link = (a: CR, b: CR) =>
+    [...labelsOf(a)].find(
+      (l) => labelsOf(b).has(l) && r.cups.filter((x) => labelsOf(x).has(l)).length === 2 && [a, b].every((x) => edgesRaw(x).filter((e) => e.label === l).length === 1),
+    );
+  const deg = (c: CR) => lowerAll.filter((o) => o !== c && link(c, o)).length;
+  const order: CR[] = [];
+  const left = new Set(lowerAll);
+  while (left.size) {
+    let cur: CR | undefined = [...left].find((c) => deg(c) <= 1) ?? [...left][0];
+    while (cur) {
+      order.push(cur);
+      left.delete(cur);
+      const c0: CR = cur;
+      cur = [...left].find((o) => link(c0, o));
+    }
+  }
+  // natural orientation: the edge shared with the next piece on the right, with the previous piece on the left
+  let mir = order.map((c, i) => {
+    const rx = centroidX(rimRaw(c).flat());
+    const ex = (l?: string) => (l ? centroidX(edgesRaw(c).find((e) => e.label === l)!.pl) : undefined);
+    const nx = ex(i + 1 < order.length ? link(c, order[i + 1]) : undefined);
+    const px = ex(i > 0 ? link(c, order[i - 1]) : undefined);
+    if (nx !== undefined) return nx < rx;
+    if (px !== undefined) return px > rx;
+    return false;
+  });
+  if (swap) {
+    order.reverse();
+    mir = mir.reverse().map((m) => !m);
+  }
+  const lower = order;
+  const upper = r.cups.filter((c) => !rimRaw(c).length && edgesRaw(c).length);
 
   const CL = new SurfPath(rim, surf);
-  const rims = lower.map((c) =>
-    rimRanges(c.piece)
-      .map((rr) => leftToRight(rangePl(c.out, rr.from, rr.to)))
-      .filter((pl) => pl.length > 1)
+  const rims = lower.map((c, i) =>
+    rimRaw(c)
+      .map((pl) => leftToRight(mirrorPl(pl, mir[i])))
       .sort((a, b) => a[0].x - b[0].x)
       .flat(),
   );
+  const edges: Edge[][] = lower.map((c, i) => edgesRaw(c).map((e) => ({ label: e.label, pl: mirrorPl(e.pl, mir[i]) })));
   const lens = rims.map(plLen);
   const tot = lens.reduce((a, b) => a + b, 0) || 1;
   const offs = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
   const F = (i: number, a: number) => (offs[i] + a * lens[i]) / tot;
-  const hangs = lower.map((_, i) => hanger(rims[i], (f) => CL.at(F(i, f)), surf));
-  // the middle seam: each point goes up from its nearest rim point, square to the cup line (tilted up the body), so the
-  // lower pieces' top corners meet where their rims meet
-  const up = upOf(rim);
-  const dirAt = (f: number) => {
-    const t = CL.tangent(f);
-    let n = { x: -t.y, y: t.x };
-    if (n.x * up.x + n.y * up.y < 0) n = { x: -n.x, y: -n.y };
-    const v = { x: n.x + up.x, y: n.y + up.y };
-    const l = Math.hypot(v.x, v.y) || 1;
-    return { x: v.x / l, y: v.y / l };
-  };
-  const fromRim = (i: number, p: Vec): Vec => {
-    const c = closest(rims[i], p);
-    const f = F(i, c.f);
-    return march(CL.at(f), dirAt(f), c.d, surf);
-  };
+  const base = lower.map((_, i) => hanger(rims[i], (f) => CL.at(F(i, f)), surf));
 
-  // the middle seam on the breast
-  const mids = lower.map((c) => (c.piece.middleSeam ? leftToRight(rangePl(c.out, c.piece.middleSeam.from, c.piece.middleSeam.to)) : []));
-  const M: Vec[][] = mids.map((pl, i) => pl.map((p) => fromRim(i, p)));
-  for (let i = 1; i < M.length; i++)
-    if (M[i - 1].length && M[i].length) {
-      const a = M[i - 1][M[i - 1].length - 1],
-        b = M[i][0];
-      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      M[i - 1][M[i - 1].length - 1] = m;
-      M[i][0] = m;
+  // ---- pull shared edges between lower pieces together
+  const cons: { p: Vec; t: Vec }[][] = lower.map((_, i) => {
+    const out: { p: Vec; t: Vec }[] = [];
+    const L = plLen(rims[i]);
+    const n = Math.max(2, Math.ceil(L / 0.7));
+    for (let k = 0; k <= n; k++) {
+      const q = ptAt(rims[i], k / n);
+      out.push({ p: q, t: base[i](q) });
     }
-  const MP = M.map((q) => (q.length > 1 ? new SurfPath(q, surf) : null));
+    return out;
+  });
+  const fromRimFirst = (i: number, pl: Vec[]) => (closest(rims[i], pl[0]).d <= closest(rims[i], pl[pl.length - 1]).d ? pl : [...pl].reverse());
+  for (let i = 0; i < lower.length; i++)
+    for (let j = i + 1; j < lower.length; j++) {
+      const l = link(lower[i], lower[j]);
+      if (!l) continue;
+      const ei = fromRimFirst(i, edges[i].find((e) => e.label === l)!.pl),
+        ej = fromRimFirst(j, edges[j].find((e) => e.label === l)!.pl);
+      const K = 24;
+      for (let k = 0; k <= K; k++) {
+        const pi = ptAt(ei, k / K),
+          pj = ptAt(ej, k / K);
+        const a = base[i](pi),
+          b = base[j](pj);
+        const t = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        cons[i].push({ p: pi, t });
+        cons[j].push({ p: pj, t });
+      }
+    }
+  const maps = lower.map((_, i) => warp(base[i], cons[i]));
 
-  const meshOf = (c: (typeof r.cups)[number], f: (p: Vec) => Vec, role: CupPiece3['role']): CupPiece3 => {
-    const poly = flattenOutline(c.out, 0.03);
+  const meshOf = (c: CR, m: boolean, f: (p: Vec) => Vec, role: CupPiece3['role']): CupPiece3 => {
+    const poly = mirrorPl(flattenOutline(c.out, 0.03), m);
     const g = gridMesh(poly, cell * 0.7);
     const positions: number[] = [];
     for (const q of g.pts) {
@@ -751,43 +794,65 @@ function placeCupPieces(r: SolveResult, rim: Vec[], surf: Surf, swap: boolean, c
     }
     return { id: c.piece.id, name: c.piece.name, role, mesh: { positions, indices: g.tri }, outline: densify(poly, 0.3).map((q) => surf(f(q), 0.36)) };
   };
+  const pieces: CupPiece3[] = lower.map((c, i) => meshOf(c, mir[i], maps[i], 'lower'));
+  const lines: { label: string; pts: V3[] }[] = [];
+  const drawn = new Set<string>();
+  lower.forEach((_, i) =>
+    edges[i].forEach((e) => {
+      const key = e.label;
+      // a line between two lower pieces is drawn once (both edges land on the same curve)
+      if (lower.some((o, j) => j < i && link(o, lower[i]) === key)) return;
+      lines.push({ label: key, pts: densify(e.pl, 0.3).slice(0, -1).map((q) => surf(maps[i](q), 0.42)) });
+      drawn.add(key);
+    }),
+  );
 
-  const pieces: CupPiece3[] = lower.map((c, i) => {
-    const mp = MP[i];
-    if (!mp) return meshOf(c, hangs[i], 'lower');
-    const ms = mids[i];
-    return meshOf(
-      c,
-      (p) => {
-        const cr = closest(rims[i], p),
-          cm = closest(ms, p);
-        const b = cr.d + cm.d > 1e-9 ? cr.d / (cr.d + cm.d) : 0;
-        const a = (1 - b) * cr.f + b * cm.f;
-        const B = CL.at(F(i, a)),
-          T = mp.at(a);
-        if (b <= 0) return B;
-        if (b >= 1) return T;
-        // b of the way from B to T, measured on the surface
-        const K = 10;
-        const qs = Array.from({ length: K + 1 }, (_, k) => ({ x: B.x + ((T.x - B.x) * k) / K, y: B.y + ((T.y - B.y) * k) / K }));
-        return new SurfPath(qs, surf).at(b);
-      },
-      'lower',
-    );
+  // ---- upper pieces hang from lines they share with the lower pieces
+  upper.forEach((c) => {
+    const m = swap;
+    const ue = edgesRaw(c).map((e) => ({ label: e.label, pl: leftToRight(mirrorPl(e.pl, m)) }));
+    const shared = ue.find((e) => lower.some((_, i) => edges[i].some((x) => x.label === e.label)));
+    if (!shared) return;
+    // the line on the breast: the lower pieces' edges, in order, each running centre front → side
+    const parts = lower.map((_, i) => edges[i].filter((x) => x.label === shared.label).map((x) => leftToRight(x.pl).map((q) => maps[i](q)))).flat();
+    if (!parts.length) return;
+    const curve: Vec[] = [];
+    for (const pt of parts) {
+      if (curve.length) {
+        const e = curve[curve.length - 1];
+        const d0 = Math.hypot(pt[0].x - e.x, pt[0].y - e.y),
+          d1 = Math.hypot(pt[pt.length - 1].x - e.x, pt[pt.length - 1].y - e.y);
+        const seg = d1 < d0 ? [...pt].reverse() : pt;
+        curve.push(...(Math.hypot(seg[0].x - e.x, seg[0].y - e.y) < 0.05 ? seg.slice(1) : seg));
+      } else curve.push(...pt);
+    }
+    if (curve.length < 2) return;
+    const P = new SurfPath(curve, surf);
+    pieces.push(meshOf(c, m, hanger(shared.pl, (f) => P.at(f), surf), 'upper'));
   });
+  return { pieces, lines, cf: lower[0]?.piece.name };
+}
 
-  // upper pieces hang from the joined middle seam
-  const all = M.flatMap((q, i) => (i && M[i - 1].length ? q.slice(1) : q));
-  if (all.length > 1 && upper.length) {
-    const AP = new SurfPath(all, surf);
-    const ums = upper.map((c) => leftToRight(rangePl(c.out, c.piece.middleSeam!.from, c.piece.middleSeam!.to)));
-    const ul = ums.map(plLen);
-    const ut = ul.reduce((a, b) => a + b, 0) || 1;
-    upper.forEach((c, j) => {
-      if (ums[j].length < 2) return;
-      const off = ul.slice(0, j).reduce((a, b) => a + b, 0);
-      pieces.push(meshOf(c, hanger(ums[j], (f) => AP.at((off + f * ul[j]) / ut), surf), 'upper'));
-    });
-  }
-  return { pieces, middle: all.length > 1 ? all.map((q) => surf(q, 0.42)) : [] };
+/** moves `base` so that each constraint point lands on its target; the shift fades smoothly in between */
+function warp(base: (p: Vec) => Vec, cons: { p: Vec; t: Vec }[]): (p: Vec) => Vec {
+  const d = cons.map((c) => {
+    const b = base(c.p);
+    return { p: c.p, dx: c.t.x - b.x, dy: c.t.y - b.y };
+  });
+  if (d.every((c) => Math.abs(c.dx) + Math.abs(c.dy) < 1e-9)) return base;
+  return (p) => {
+    const b = base(p);
+    let sw = 0,
+      sx = 0,
+      sy = 0;
+    for (const c of d) {
+      const r = Math.hypot(p.x - c.p.x, p.y - c.p.y);
+      if (r < 1e-6) return { x: b.x + c.dx, y: b.y + c.dy };
+      const w = 1 / (r * r * r);
+      sw += w;
+      sx += w * c.dx;
+      sy += w * c.dy;
+    }
+    return { x: b.x + sx / sw, y: b.y + sy / sw };
+  };
 }

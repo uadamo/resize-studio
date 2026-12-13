@@ -13,7 +13,7 @@ import {
 } from '../model/types';
 import { add, dist, len, mul, norm, sub, dot, type Vec } from './geom';
 import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, type Prepared } from './deform';
-import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, rimRanges, seamsOf, type Seams } from './outline';
+import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, seamsOf, type Seams } from './outline';
 import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
@@ -21,6 +21,7 @@ import { layoutEyelets, type EyeletLayout } from './eyelets';
 import { mirrorEdges, type Edge } from './seamMatch';
 import { moveCupHeights } from './cupHeight';
 import { DEFAULT_EYELETS } from '../model/types';
+import { commonEdges, hasRim, sidesOf } from '../model/commonLines';
 
 export interface PieceResult {
   piece: Piece;
@@ -86,9 +87,8 @@ export interface CupReport {
   cupSy: number;
   /** rim length of the cup scaled by bra size alone */
   rimTrueSize?: number;
-  cupSeams: { label: string; lengths: { piece: string; orig: number; now: number }[] }[];
-  /** the middle seam: total of the lower pieces' edges vs the upper pieces' edges */
-  middleSeam?: { lower: { piece: string; orig: number; now: number }[]; upper: { piece: string; orig: number; now: number }[] };
+  /** common lines; `side` 0/1 are the two sides that are sewn together (their totals should match) */
+  cupSeams: { label: string; lengths: { piece: string; orig: number; now: number; side: 0 | 1 }[] }[];
   apexSpanPattern?: number;
 }
 
@@ -582,34 +582,35 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     );
   const rimFinal = cupPieces.reduce((s, c) => s + rimLength(c.out, c.piece), 0);
 
-  // cup seam pairs
-  const labels = new Map<string, { piece: string; orig: number; now: number }[]>();
+  // common lines: edges with the same label are sewn together; the two sides' total lengths must match
+  const labels = new Map<string, { piece: string; orig: number; now: number; lower: boolean }[]>();
   for (const c of cupPieces)
-    for (const cs of c.piece.cupSeams ?? []) {
+    for (const cs of commonEdges(c.piece)) {
+      if (indexOfId(c.out, cs.range.from) < 0 || indexOfId(c.out, cs.range.to) < 0) continue;
       const arr = labels.get(cs.label) ?? [];
-      arr.push({ piece: c.piece.name, orig: rangeLength(c.orig, cs.range), now: rangeLength(c.out, cs.range) });
+      arr.push({ piece: c.piece.name, orig: rangeLength(c.orig, cs.range), now: rangeLength(c.out, cs.range), lower: hasRim(c.piece) });
       labels.set(cs.label, arr);
     }
-  const cupSeams = [...labels.entries()].map(([label, lengths]) => ({ label, lengths }));
+  const cupSeams = [...labels.entries()].map(([label, rows]) => {
+    const side = sidesOf(
+      rows.map((x) => x.orig),
+      rows.map((x) => x.lower),
+    );
+    return { label, lengths: rows.map(({ piece, orig, now }, i) => ({ piece, orig, now, side: side[i] })) };
+  });
   for (const s of cupSeams) {
-    if (s.lengths.length < 2) continue;
-    const now = s.lengths.map((l) => l.now);
-    const d = Math.max(...now) - Math.min(...now);
-    if (d > 0.15) warnings.push(`Cup seam "${s.label}" differs by ${(d * 10).toFixed(1)} mm after scaling.`);
-  }
-
-  // middle seam: lower pieces' top edges together = the upper piece's bottom edge
-  let middleSeam: CupReport['middleSeam'];
-  const ms = cupPieces.filter((c) => c.piece.middleSeam && indexOfId(c.out, c.piece.middleSeam.from) >= 0 && indexOfId(c.out, c.piece.middleSeam.to) >= 0);
-  if (ms.length) {
-    const row = (c: CupPieceResult) => ({ piece: c.piece.name, orig: rangeLength(c.orig, c.piece.middleSeam), now: rangeLength(c.out, c.piece.middleSeam) });
-    middleSeam = { lower: ms.filter((c) => rimRanges(c.piece).length).map(row), upper: ms.filter((c) => !rimRanges(c.piece).length).map(row) };
-    const lo = middleSeam.lower.reduce((t, x) => t + x.now, 0),
-      hi = middleSeam.upper.reduce((t, x) => t + x.now, 0);
-    if (!middleSeam.lower.length || !middleSeam.upper.length)
-      warnings.push('Middle seam is marked only on ' + (middleSeam.lower.length ? 'the lower' : 'the upper') + ' cup pieces — mark it on both the lower pieces (top edges) and the upper piece (bottom edge).');
-    else if (Math.abs(lo - hi) > 0.3)
-      warnings.push(`Middle seam: the lower cup pieces' edges add up to ${lo.toFixed(1)} cm but the upper piece's edge is ${hi.toFixed(1)} cm (${(hi - lo > 0 ? '+' : '') + (hi - lo).toFixed(1)} cm).`);
+    if (s.lengths.length < 2) {
+      warnings.push(`Common line "${s.label}" is marked on one edge only (${s.lengths[0].piece}) — mark the edge it is sewn to with the same name.`);
+      continue;
+    }
+    const a = s.lengths.filter((l) => l.side === 0),
+      b = s.lengths.filter((l) => l.side === 1);
+    const la = a.reduce((t, l) => t + l.now, 0),
+      lb = b.reduce((t, l) => t + l.now, 0);
+    if (Math.abs(la - lb) > 0.15)
+      warnings.push(
+        `Common line "${s.label}": ${a.map((l) => l.piece).join(' + ')} ${la.toFixed(1)} cm vs ${b.map((l) => l.piece).join(' + ')} ${lb.toFixed(1)} cm (${((lb - la) * 10).toFixed(1)} mm).`,
+      );
   }
 
   // approximate distance between cup centres on the pattern (assembled along the waist line)
@@ -650,7 +651,6 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     cupSx: sx,
     cupSy: sy,
     cupSeams,
-    middleSeam,
     rimTrueSize,
     apexSpanPattern,
   };

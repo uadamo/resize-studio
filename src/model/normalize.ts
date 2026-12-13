@@ -54,7 +54,11 @@ export function lineOffsetsOf(p: Project): LineOffsets {
 }
 
 /** Bring an older project up to date (shared line offsets, per-piece waist height). */
-export function migrate(p: Project): Project {
+export function migrate(p0: Project): Project {
+  // an older separate middle seam becomes a common line called "middle seam"
+  const p = p0.cupPieces?.some((c) => c.middleSeam)
+    ? { ...p0, cupPieces: p0.cupPieces.map(({ middleSeam, ...c }) => (middleSeam ? { ...c, cupSeams: [...(c.cupSeams ?? []), { label: 'middle seam', range: middleSeam }] } : c)) }
+    : p0;
   if (p.lineOffsets) return p;
   return { ...p, lineOffsets: lineOffsetsOf(p), pieces: p.pieces.map((pc) => ({ ...pc, waistY: waistYOf(pc) })) };
 }

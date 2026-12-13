@@ -70,9 +70,9 @@ export interface Piece {
   rim?: Range;
   /** cup pieces: further edges that are also part of the rim (e.g. a second, separate rim edge on this piece) */
   rimParts?: Range[];
-  /** cup pieces: the middle seam, where the lower cup pieces (their top edges) meet the upper cup piece (its bottom edge) */
+  /** legacy: a separate middle seam; now a common line labelled "middle seam" (see model/commonLines) */
   middleSeam?: Range;
-  /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
+  /** cup pieces: common lines — labelled edges; edges with the same label are sewn together (see model/commonLines) */
   cupSeams?: { label: string; range: Range }[];
   /** grainline direction, degrees from vertical (perpendicular to the waist line); positive = clockwise */
   grain?: number;

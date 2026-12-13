@@ -1,3 +1,4 @@
+import { sidesOf } from '../model/commonLines';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from './Canvas';
 import {
@@ -592,9 +593,6 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     rimRanges(piece).map((rr, i) => (
                       <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, rr.from, rr.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                     ))}
-                  {kind === 'cup' && piece.middleSeam && indexOfId(piece.outline, piece.middleSeam.from) >= 0 && indexOfId(piece.outline, piece.middleSeam.to) >= 0 && (
-                    <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.middleSeam.from, piece.middleSeam.to))} className="range middleseam" vectorEffect="non-scaling-stroke" />
-                  )}
                   {kind === 'cup' &&
                     piece.cupSeams?.map((s, i) => (
                       <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, s.range.from, s.range.to))} className="range cupseam" vectorEffect="non-scaling-stroke" />
@@ -1036,46 +1034,25 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               </p>
               <div className="muted">Add edge as part of rim:</div>
               <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => setRims(p, [...rimRanges(p), range]))} />
-              <h4>Middle seam</h4>
+              <h4>Common lines</h4>
               <p className="muted">
-                For a cup with an upper piece over two (or more) lower pieces: mark the top edge of each lower piece and the bottom edge
-                of the upper piece. Together they form one seam, so the lower pieces' edges should add up to the upper piece's edge.
+                Edges that are sewn together. Give the edges that meet the same name, on every piece. One line can be made of several
+                edges on each side: for an upper piece over two lower pieces, name the top edge of each lower piece and the bottom
+                edge of the upper piece e.g. "middle seam"; for the seam between the two lower pieces, name the side edge of each
+                e.g. "side seam". The two sides of each line must add up to the same length (this is checked), and the 3D view
+                joins the pieces along them.
               </p>
-              {piece.middleSeam ? (
-                <div className="row">
-                  <span>{rimRanges(piece).length ? 'Top edge (lower piece)' : 'Bottom edge (upper piece)'}</span>
-                  <b>{rangeLength(piece.outline, piece.middleSeam).toFixed(2)} cm</b>
-                  <button className="icon" title="Other way round" onClick={() => commit((p) => ({ ...p, middleSeam: p.middleSeam && { from: p.middleSeam.to, to: p.middleSeam.from } }))}>
-                    ⇄
-                  </button>
-                  <button className="icon" title="Remove the middle seam" onClick={() => commit((p) => ({ ...p, middleSeam: undefined }))}>
-                    ✕
-                  </button>
-                </div>
-              ) : (
-                <p className="muted">Not marked.</p>
-              )}
-              {(() => {
-                const ms = project.cupPieces.filter((cp) => cp.middleSeam);
-                if (!ms.length) return null;
-                const sum = (list: Piece[]) => list.reduce((t, cp) => t + rangeLength(cp.outline, cp.middleSeam), 0);
-                const lo = ms.filter((cp) => rimRanges(cp).length),
-                  hi = ms.filter((cp) => !rimRanges(cp).length);
-                return (
-                  <p className="muted">
-                    Lower pieces <b>{sum(lo).toFixed(2)} cm</b> · upper piece <b>{sum(hi).toFixed(2)} cm</b>
-                  </p>
-                );
-              })()}
-              <div className="muted">{piece.middleSeam ? 'Replace with:' : 'Mark the middle seam:'}</div>
-              <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => ({ ...p, middleSeam: range }))} />
-              <h4>Cup seams</h4>
-              <p className="muted">Mark edges that are sewn together; give matching edges the same label to check their lengths.</p>
+              <datalist id="common-line-names">
+                {[...new Set(project.cupPieces.flatMap((cp) => (cp.cupSeams ?? []).map((x) => x.label)))].map((l) => (
+                  <option key={l} value={l} />
+                ))}
+              </datalist>
               {(piece.cupSeams ?? []).map((s, i) => (
                 <div className="row" key={i}>
                   <input
                     value={s.label}
-                    style={{ width: 90 }}
+                    list="common-line-names"
+                    style={{ width: 110 }}
                     onChange={(e) =>
                       updatePiece((p) => ({ ...p, cupSeams: p.cupSeams!.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) }))
                     }
@@ -1089,6 +1066,40 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                   </button>
                 </div>
               ))}
+              {(() => {
+                const by = new Map<string, { piece: string; len: number; lower: boolean }[]>();
+                for (const cp of project.cupPieces)
+                  for (const e of cp.cupSeams ?? []) {
+                    if (indexOfId(cp.outline, e.range.from) < 0 || indexOfId(cp.outline, e.range.to) < 0) continue;
+                    by.set(e.label, [...(by.get(e.label) ?? []), { piece: cp.name, len: rangeLength(cp.outline, e.range), lower: rimRanges(cp).length > 0 }]);
+                  }
+                if (!by.size) return null;
+                return (
+                  <div className="muted common-lines">
+                    {[...by.entries()].map(([label, rows]) => {
+                      const side = sidesOf(
+                        rows.map((x) => x.len),
+                        rows.map((x) => x.lower),
+                      );
+                      const part = (k: number) => rows.filter((_, i) => side[i] === k);
+                      const sum = (k: number) => part(k).reduce((t, x) => t + x.len, 0);
+                      const d = sum(1) - sum(0);
+                      return (
+                        <div key={label}>
+                          <b>{label}</b>: {part(0).map((x) => x.piece).join(' + ')} {sum(0).toFixed(2)}
+                          {rows.length > 1 ? (
+                            <>
+                              {' '}↔ {part(1).map((x) => x.piece).join(' + ')} {sum(1).toFixed(2)} cm <span className={Math.abs(d) <= 0.15 ? 'ok' : 'bad'}>Δ {(d * 10).toFixed(1)} mm</span>
+                            </>
+                          ) : (
+                            <> cm <span className="bad">— only one edge</span></>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <CupSeamAdder
                 outline={piece.outline}
                 selAnchor={selAnchor}
@@ -1181,10 +1192,10 @@ function RangeAdder({ selAnchor, onAdd }: { selAnchor: string | null; onAdd: (r:
 
 function CupSeamAdder({ selAnchor, onAdd }: { outline: Anchor[]; selAnchor: string | null; onAdd: (label: string, r: Range) => void }) {
   const [from, setFrom] = useState<string | null>(null);
-  const [label, setLabel] = useState('A');
+  const [label, setLabel] = useState('side seam');
   return (
     <div className="row wrap">
-      <input value={label} onChange={(e) => setLabel(e.target.value)} style={{ width: 50 }} title="Seam label" />
+      <input value={label} list="common-line-names" onChange={(e) => setLabel(e.target.value)} style={{ width: 110 }} title="Name of the common line" />
       <button disabled={!selAnchor} onClick={() => setFrom(selAnchor)}>
         {from ? 'Start ✓' : 'Start at selected'}
       </button>

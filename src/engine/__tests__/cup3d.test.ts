@@ -9,16 +9,20 @@ const poly = (pfx: string, pts: [number, number][]): Anchor[] =>
 
 function threePieceCup(): Piece[] {
   // two lower pieces (rim at the bottom, middle seam on top) and an upper piece whose bottom edge is the middle seam
-  const lower = (id: string, name: string): Piece => ({
+  // the inner piece's right edge is sewn to the outer piece's left edge ("side seam")
+  const lower = (id: string, name: string, side: { from: string; to: string }): Piece => ({
     id,
     name,
     lines: {},
     outline: poly(id, [[0, -1], [4.5, 0], [9, -1], [8, -6], [1, -6]]),
     rim: { from: `${id}0`, to: `${id}2` },
-    middleSeam: { from: `${id}3`, to: `${id}4` },
+    cupSeams: [
+      { label: 'middle seam', range: { from: `${id}3`, to: `${id}4` } },
+      { label: 'side seam', range: side },
+    ],
   });
-  const upper: Piece = { id: 'u', name: 'Upper', lines: {}, outline: poly('u', [[0, 0], [14, 0], [11, -6], [3, -6]]), middleSeam: { from: 'u0', to: 'u1' } };
-  return [lower('i', 'Cup inner'), lower('o', 'Cup outer'), upper];
+  const upper: Piece = { id: 'u', name: 'Upper', lines: {}, outline: poly('u', [[0, 0], [14, 0], [11, -6], [3, -6]]), cupSeams: [{ label: 'middle seam', range: { from: 'u0', to: 'u1' } }] };
+  return [lower('i', 'Cup inner', { from: 'i2', to: 'i3' }), lower('o', 'Cup outer', { from: 'o4', to: 'o0' }), upper];
 }
 
 const minDist = (p: V3, pl: V3[]) => Math.min(...pl.map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z)));
@@ -27,29 +31,28 @@ const verts = (m: { positions: number[] }) => Array.from({ length: m.positions.l
 describe('3D cup pieces', () => {
   const p = { ...demoProject(), cupPieces: threePieceCup() };
   const r = solve(p);
-  it('reports the middle seam and finds it equal', () => {
-    const ms = r.cup!.middleSeam!;
-    expect(ms.lower.length).toBe(2);
-    expect(ms.upper.length).toBe(1);
-    const lo = ms.lower.reduce((t, x) => t + x.now, 0),
-      hi = ms.upper[0].now;
-    expect(Math.abs(lo - hi)).toBeLessThan(0.05);
-    expect(r.warnings.some((w) => w.startsWith('Middle seam'))).toBe(false);
+  it('reports the common lines, side against side', () => {
+    const ms = r.cup!.cupSeams.find((s) => s.label === 'middle seam')!;
+    expect(ms.lengths.filter((l) => l.side === 0).map((l) => l.piece)).toEqual(['Cup inner', 'Cup outer']);
+    expect(ms.lengths.filter((l) => l.side === 1).map((l) => l.piece)).toEqual(['Upper']);
+    const tot = (k: number) => ms.lengths.filter((l) => l.side === k).reduce((t, l) => t + l.now, 0);
+    expect(Math.abs(tot(0) - tot(1))).toBeLessThan(0.05);
+    const ss = r.cup!.cupSeams.find((s) => s.label === 'side seam')!;
+    expect(ss.lengths.map((l) => l.side).sort()).toEqual([0, 1]);
+    expect(r.warnings.some((w) => w.startsWith('Common line'))).toBe(false);
   });
   it('lower pieces meet the upper piece along one middle seam', () => {
     const a = assemble(r, { depthRatio: 0.78, gap: 0 });
     expect(a.cupPieces.map((c) => c.role)).toEqual(['lower', 'lower', 'upper']);
-    expect(a.middleSeam.length).toBeGreaterThan(4);
-    // every piece's outline touches the middle seam somewhere, and the seam's two ends are covered by the outlines
-    for (const c of a.cupPieces) expect(Math.min(...c.outline.map((q) => minDist(q, a.middleSeam)))).toBeLessThan(0.3);
-    // the upper piece's bottom edge lies on the middle seam
+    const middle = a.commonLines.filter((l) => l.label === 'middle seam').flatMap((l) => l.pts);
+    expect(middle.length).toBeGreaterThan(10);
+    expect(a.commonLines.filter((l) => l.label === 'side seam').length).toBe(1);
+    // the upper piece's bottom edge lies on the middle seam (14 cm at ~0.3 cm spacing)
     const up = a.cupPieces[2];
-    const onSeam = up.outline.filter((q) => minDist(q, a.middleSeam) < 0.3).length;
-    expect(onSeam).toBeGreaterThan(5);
-    // the two lower pieces share their side seam (no gap): their outlines come within a few mm all along
+    expect(up.outline.filter((q) => minDist(q, middle) < 0.3).length).toBeGreaterThan(30);
+    // the two lower pieces are sewn along the side seam: about 5 cm of their outlines coincide
     const [A, B] = a.cupPieces;
-    const close = A.outline.filter((q) => minDist(q, B.outline) < 0.4).length;
-    expect(close).toBeGreaterThan(5);
+    expect(A.outline.filter((q) => minDist(q, B.outline) < 0.15).length).toBeGreaterThan(12);
     for (const c of a.cupPieces) for (const v of verts(c.mesh)) expect(Number.isFinite(v.x + v.y + v.z)).toBe(true);
   });
   it('switching puts the other lower piece at centre front', () => {
