@@ -146,7 +146,7 @@ export default function App() {
       <main>
         {tab === 'pattern' && <PieceEditor key="corset" kind="corset" project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'cups' && <PieceEditor key="cup" kind="cup" project={project} setProject={setProject} pushHistory={pushHistory} />}
-        {tab === 'measure' && <MeasurementsPanel project={project} setProject={setProject} pushHistory={pushHistory} />}
+        {tab === 'measure' && <MeasurementsPanel result={result} error={error} project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'result' && <ResultView project={project} result={result} error={error} />}
         {tab === 'help' && <HelpPage />}
       </main>

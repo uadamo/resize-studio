@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import type { SolveResult } from '../engine/solve';
+import { PatternPreview } from './PatternPreview';
 import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LABEL, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
 import { normalize } from '../model/normalize';
 import { prepare } from '../engine/deform';
@@ -6,12 +8,14 @@ import { dist } from '../engine/geom';
 import { EU_BANDS, EU_CUPS, breastModel, formatSize, sizeFromBody, cupScale } from '../engine/sizing';
 
 interface Props {
+  result: SolveResult | null;
+  error: string | null;
   project: Project;
   setProject: (p: Project) => void;
   pushHistory: () => void;
 }
 
-export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
+export function MeasurementsPanel({ project, setProject, pushHistory, result, error }: Props) {
   const p = normalize(project);
   const m = project.m;
   const setM = (patch: Partial<Project['m']>) => setProject({ ...project, m: { ...project.m, ...patch } });
@@ -61,7 +65,13 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
   };
 
   return (
+    <div className="measure-split">
     <div className="measure-page">
+      <div className="card info">
+        Changes apply instantly. The preview on the right shows the resized pattern: solid outlines are the new pieces, grey
+        dashed outlines are the original. The <b>Result</b> columns show the lengths actually achieved. Download the pattern from{' '}
+        <b>4 · Result &amp; export</b>.
+      </div>
       <section className="card">
         <h3>Horizontal lines (full circumference)</h3>
         <p className="muted">
@@ -78,6 +88,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
               <th>Measurement</th>
               <th>Ease</th>
               <th>Pattern target</th>
+              <th>Result</th>
             </tr>
           </thead>
           <tbody>
@@ -95,6 +106,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
                 <td>{fmt(derived.circ[k])}</td>
                 <MeasureCells v={m.circ[k]} on={(v) => setM({ circ: { ...m.circ, [k]: v } })} />
                 <td>{m.circ[k].target != null ? fmt(m.circ[k].target! + m.circ[k].ease) : '—'}</td>
+                <td className="ok">{fmt(result?.lines.find((l) => l.key === k)?.achieved)}</td>
               </tr>
             ))}
           </tbody>
@@ -120,6 +132,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
               <th>Measurement</th>
               <th>Ease</th>
               <th>Factor</th>
+              <th>Result</th>
             </tr>
           </thead>
           <tbody>
@@ -132,6 +145,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
                   <td>{fmt(o)}</td>
                   <MeasureCells v={m.vert[k]} on={(v) => setM({ vert: { ...m.vert, [k]: v } })} />
                   <td>{t != null && o ? `×${(t / o).toFixed(3)}` : '—'}</td>
+                  <td className="ok">{fmt(result?.verts.find((v) => v.key === k)?.achieved)}</td>
                 </tr>
               );
             })}
@@ -244,6 +258,14 @@ export function MeasurementsPanel({ project, setProject, pushHistory }: Props) {
           </label>
         </div>
       </section>
+    </div>
+    <aside className="live-preview">
+      <div className="toolbar">
+        <b>Live preview</b>
+        {result && result.warnings.length > 0 && <span className="bad">{result.warnings.length} warning(s) — see Result tab</span>}
+      </div>
+      {error ? <p className="error" style={{ padding: 12 }}>{error}</p> : result ? <PatternPreview result={result} /> : null}
+    </aside>
     </div>
   );
 }
