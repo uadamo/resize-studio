@@ -14,11 +14,14 @@ export function HelpPage() {
           </li>
           <li>
             <b>Cup pattern.</b> Add the pieces of one cup with the rim at the bottom. Mark the rim on each piece (the edges that are sewn
-            to the cup line). The rim pieces together should be as long as the corset's cup line.
+            to the cup line). If the rim on a piece is made of separate edges, use "Add edge as part of rim" for each extra edge. All
+            rim edges of all pieces together should be as long as the corset's cup line.
           </li>
           <li>
             <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
-            shown next to them.
+            shown next to them. Under <b>Centre back eyelets</b> you can add lacing eyelets to the last piece: give the number (or the
+            spacing), the hole size, the rim width and the distance from the centre back edge. The eyelets are always evenly spaced;
+            the leftover length goes to the top and bottom ends.
           </li>
           <li>
             <b>Result.</b> Compare with the original, check the seam table and warnings, and download a full-size tiled PDF with the

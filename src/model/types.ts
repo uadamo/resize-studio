@@ -68,6 +68,8 @@ export interface Piece {
   cupLine?: Range;
   /** cup pieces: part of the outline forming the cup rim (attaches to the cup bed) */
   rim?: Range;
+  /** cup pieces: further edges that are also part of the rim (e.g. a second, separate rim edge on this piece) */
+  rimParts?: Range[];
   /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
   cupSeams?: { label: string; range: Range }[];
   /** corset pieces: hand-shaped curves of the resized outline, keyed "fromId>toId" (see engine/curveEdits) */
@@ -124,6 +126,29 @@ export interface Measurements {
 export type LineOffsets = { underbust: number; upperHip: number; hip: number };
 export const DEFAULT_OFFSETS: LineOffsets = { underbust: -13, upperHip: 8, hip: 18 };
 
+/** Lacing eyelets along the centre back edge of the last corset piece (all lengths in cm). */
+export interface EyeletSettings {
+  enabled: boolean;
+  /** 'count': the number is given, spacing follows; 'spacing': the spacing is given, as many as fit */
+  mode: 'count' | 'spacing';
+  count: number;
+  spacing: number; // centre to centre
+  hole: number; // hole diameter
+  rim: number; // width of the rim around the hole
+  fromEdge: number; // finished centre back edge → eyelet centre
+  endMargin: number; // minimum distance top / bottom edge → centre of the first / last eyelet
+}
+export const DEFAULT_EYELETS: EyeletSettings = {
+  enabled: false,
+  mode: 'count',
+  count: 14,
+  spacing: 2.5,
+  hole: 0.6,
+  rim: 0.2,
+  fromEdge: 1.5,
+  endMargin: 1.5,
+};
+
 export interface Project {
   version: 1;
   name: string;
@@ -132,5 +157,6 @@ export interface Project {
   enabledLines: Record<LineKey, boolean>;
   /** distance of each reference line from the waist on the ORIGINAL pattern, same on every piece (cm, + = below) */
   lineOffsets?: LineOffsets;
+  eyelets?: EyeletSettings;
   m: Measurements;
 }

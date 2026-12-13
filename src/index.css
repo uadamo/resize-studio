@@ -608,3 +608,8 @@ details summary {
 .error-card h3 {
   color: var(--bad);
 }
+
+.eyelet-line { fill: none; stroke: #b45309; stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.7; }
+.eyelet-rim { fill: #fde68a; stroke: #b45309; stroke-width: 1; }
+.eyelet-hole { fill: #fff; stroke: #b45309; stroke-width: 1; }
+.eyelet-summary { margin-top: 8px; }

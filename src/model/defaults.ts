@@ -1,5 +1,5 @@
 import type { Anchor, LineKey, Measurements, Piece, Project } from './types';
-import { newId, rangeLength } from '../engine/outline';
+import { newId, rangeLength, rimLength } from '../engine/outline';
 import type { Vec } from '../engine/geom';
 
 export function defaultMeasurements(nPieces = 6): Measurements {
@@ -210,7 +210,7 @@ export function demoProject(): Project {
   const cupPieces = [demoCup('Cup inner', 'inner'), demoCup('Cup outer', 'outer')];
   // scale the demo cup so its rim equals the demo cup bed
   const bed = pieces.reduce((s, p) => s + rangeLength(p.outline, p.cupLine), 0);
-  const rim = cupPieces.reduce((s, p) => s + rangeLength(p.outline, p.rim), 0);
+  const rim = cupPieces.reduce((s, p) => s + rimLength(p.outline, p), 0);
   const k = bed / rim;
   for (const c of cupPieces)
     c.outline = c.outline.map((a) => ({

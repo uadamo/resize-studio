@@ -21,6 +21,7 @@ import {
   openPathD,
   pathD,
   rangeLength,
+  rimRanges,
   seamPointAtY,
   seamsOf,
   splitSegment,
@@ -365,7 +366,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
     pushHistory();
     if (svgTarget === 'replace' && piece) {
       const biggest = shapes.reduce((a, b) => (span(b.outline) > span(a.outline) ? b : a));
-      updatePiece((pc) => ({ ...pc, outline: biggest.outline, corners: undefined, lines: {}, cupLine: undefined, rim: undefined }));
+      updatePiece((pc) => ({ ...pc, outline: biggest.outline, corners: undefined, lines: {}, cupLine: undefined, rim: undefined, rimParts: undefined }));
     } else {
       const added: Piece[] = shapes.map((s, i) => ({
         id: newId('p'),
@@ -558,9 +559,10 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                   {kind === 'corset' && piece.cupLine && piece.outline.length > 2 && (
                     <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.cupLine.from, piece.cupLine.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                   )}
-                  {kind === 'cup' && piece.rim && (
-                    <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.rim.from, piece.rim.to))} className="range cup" vectorEffect="non-scaling-stroke" />
-                  )}
+                  {kind === 'cup' &&
+                    rimRanges(piece).map((rr, i) => (
+                      <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, rr.from, rr.to))} className="range cup" vectorEffect="non-scaling-stroke" />
+                    ))}
                   {kind === 'cup' &&
                     piece.cupSeams?.map((s, i) => (
                       <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, s.range.from, s.range.to))} className="range cupseam" vectorEffect="non-scaling-stroke" />
@@ -873,19 +875,46 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
           {kind === 'cup' && (
             <>
               <h4>Rim</h4>
-              {piece.rim ? (
-                <>
-                  <p>
-                    Length <b>{rangeLength(piece.outline, piece.rim).toFixed(2)} cm</b>
-                  </p>
-                  <div className="row">
-                    <button onClick={() => commit((p) => ({ ...p, rim: p.rim && { from: p.rim.to, to: p.rim.from } }))}>Other way round</button>
-                    <button onClick={() => commit((p) => ({ ...p, rim: undefined }))}>Clear</button>
+              <p className="muted">
+                The rim is the edge sewn to the corset's cup line. If it is made of separate edges, add each one as part of the rim.
+                They all count toward the total rim length, which is matched to the cup bed.
+              </p>
+              {rimRanges(piece).length ? (
+                rimRanges(piece).map((rr, i) => (
+                  <div className="row" key={i}>
+                    <span>Edge {i + 1}</span>
+                    <b>{rangeLength(piece.outline, rr).toFixed(2)} cm</b>
+                    <button
+                      className="icon"
+                      title="Other way round"
+                      onClick={() => commit((p) => setRims(p, rimRanges(p).map((x, j) => (j === i ? { from: x.to, to: x.from } : x))))}
+                    >
+                      ⇄
+                    </button>
+                    <button className="icon" title="Remove this edge from the rim" onClick={() => commit((p) => setRims(p, rimRanges(p).filter((_, j) => j !== i)))}>
+                      ✕
+                    </button>
                   </div>
-                </>
+                ))
               ) : (
-                <p className="muted">Not marked. Select a point, then "Start here" / "End here".</p>
+                <p className="muted">Not marked. Select a point, then "Start here" / "End here", or add an edge below.</p>
               )}
+              {rimRanges(piece).length > 1 && (
+                <p>
+                  Rim on this piece <b>{rimRanges(piece).reduce((t, rr) => t + rangeLength(piece.outline, rr), 0).toFixed(2)} cm</b>
+                </p>
+              )}
+              <p className="muted">
+                All cup pieces together:{' '}
+                <b>
+                  {project.cupPieces
+                    .reduce((t, cp) => t + rimRanges(cp).reduce((u, rr) => u + rangeLength(cp.outline, rr), 0), 0)
+                    .toFixed(2)}{' '}
+                  cm
+                </b>
+              </p>
+              <div className="muted">Add edge as part of rim:</div>
+              <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => setRims(p, [...rimRanges(p), range]))} />
               <h4>Cup seams</h4>
               <p className="muted">Mark edges that are sewn together; give matching edges the same label to check their lengths.</p>
               {(piece.cupSeams ?? []).map((s, i) => (
@@ -915,6 +944,31 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
           )}
         </aside>
       )}
+    </div>
+  );
+}
+
+/** Store a list of rim edges: the first is the main rim, the rest are extra rim parts. */
+function setRims(p: Piece, list: Range[]): Piece {
+  return { ...p, rim: list[0], rimParts: list.length > 1 ? list.slice(1) : undefined };
+}
+
+function RangeAdder({ selAnchor, onAdd }: { selAnchor: string | null; onAdd: (r: Range) => void }) {
+  const [from, setFrom] = useState<string | null>(null);
+  return (
+    <div className="row wrap">
+      <button disabled={!selAnchor} onClick={() => setFrom(selAnchor)}>
+        {from ? 'Start ✓' : 'Start at selected'}
+      </button>
+      <button
+        disabled={!selAnchor || !from || selAnchor === from}
+        onClick={() => {
+          onAdd({ from: from!, to: selAnchor! });
+          setFrom(null);
+        }}
+      >
+        End at selected
+      </button>
     </div>
   );
 }

@@ -5,7 +5,7 @@ import type { CurveEdit } from '../model/types';
 import { Canvas } from './Canvas';
 import type { SolveResult } from '../engine/solve';
 import type { LineGeo } from '../engine/deform';
-import { bbox, flattenOutline, forwardIds, openPathD, pathD } from '../engine/outline';
+import { bbox, flattenOutline, forwardIds, openPathD, pathD, rimRanges } from '../engine/outline';
 import { LINE_COLOR, type Anchor } from '../model/types';
 import { offsetPolygon } from '../export/offset';
 
@@ -53,7 +53,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
         if (l.ghostR) g.push({ a: near([c.corners.tr, c.corners.br], l.R), b: l.R });
         return g;
       });
-      return { c, ghosts, lines: c.lines, range: c.cupLine, to: { x: tx - wo.x, y: -wo.y }, tn: { x: tx - wn.x, y: -wn.y } };
+      return { c, ghosts, lines: c.lines, ranges: c.cupLine ? [c.cupLine] : [], to: { x: tx - wo.x, y: -wo.y }, tn: { x: tx - wn.x, y: -wn.y } };
     });
     const maxY = Math.max(0, ...result.corset.map((c) => bbox(c.out).maxY - c.lines.find((l) => l.key === 'waist')!.L.y));
     let CX = 0;
@@ -64,7 +64,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
       const tx = CX - Math.min(bo.minX, bn.minX);
       CX += w + 3;
       const ty = maxY + 6 - Math.min(bo.minY, bn.minY);
-      return { c, ghosts: [] as { a: { x: number; y: number }; b: { x: number; y: number } }[], lines: [] as LineGeo[], range: c.piece.rim, to: { x: tx, y: ty }, tn: { x: tx, y: ty } };
+      return { c, ghosts: [] as { a: { x: number; y: number }; b: { x: number; y: number } }[], lines: [] as LineGeo[], ranges: rimRanges(c.piece), to: { x: tx, y: ty }, tn: { x: tx, y: ty } };
     });
     return { corset, cups };
   }, [result]);
@@ -178,7 +178,7 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
         <Canvas fit={fit} fitKey={String(result.corset.length + result.cups.length)} measure={!editCurves} onDown={onDown} onMove={onMove} onUp={onUp}>
           {(view) => (
             <g>
-              {[...placed.corset, ...placed.cups].map(({ c, ghosts, lines, range, to: to0, tn: tn0 }) => {
+              {[...placed.corset, ...placed.cups].map(({ c, ghosts, lines, ranges, to: to0, tn: tn0 }) => {
                 const { to, tn } = pos(c.piece.id, to0, tn0);
                 const isCorset = corsetById.has(c.piece.id);
                 return (
@@ -217,9 +217,10 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                           />
                         </g>
                       ))}
-                    {range && (
-                      <path d={openPathD(c.out, forwardIds(c.out, range.from, range.to))} className="range cup" vectorEffect="non-scaling-stroke" />
-                    )}
+                    {ranges.map((range, i) => (
+                      <path key={i} d={openPathD(c.out, forwardIds(c.out, range.from, range.to))} className="range cup" vectorEffect="non-scaling-stroke" />
+                    ))}
+                    {result.eyelets?.pieceId === c.piece.id && <Eyelets e={result.eyelets} />}
                     <text x={(bbox(c.out).minX + bbox(c.out).maxX) / 2} y={bbox(c.out).minY - 8 / view.s} fontSize={12 / view.s} textAnchor="middle" className="piece-label">
                       {c.piece.name}
                     </text>
@@ -240,6 +241,21 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
           )}
         </Canvas>
     </>
+  );
+}
+
+/** Eyelets drawn to scale: outer rim and hole, plus the line they sit on. */
+export function Eyelets({ e }: { e: NonNullable<SolveResult['eyelets']> }) {
+  return (
+    <g className="eyelets">
+      <polyline points={e.path.map((p) => `${p.x},${p.y}`).join(' ')} className="eyelet-line" vectorEffect="non-scaling-stroke" />
+      {e.centers.map((c, i) => (
+        <g key={i}>
+          <circle cx={c.x} cy={c.y} r={e.outerR} className="eyelet-rim" vectorEffect="non-scaling-stroke" />
+          <circle cx={c.x} cy={c.y} r={e.holeR} className="eyelet-hole" vectorEffect="non-scaling-stroke" />
+        </g>
+      ))}
+    </g>
   );
 }
 

@@ -44,6 +44,11 @@ export function exportPdf(project: Project, r: SolveResult, sa: number, paper: k
   for (const v of r.verts) line(`${v.key}: ${v.original.toFixed(1)} → ${v.achieved.toFixed(1)} cm`);
   if (r.cup?.targetSize)
     line(`Cup: ${formatSize(r.cup.originalSize, 'EU')} → ${formatSize(r.cup.targetSize, 'EU')} EU (${formatSize(r.cup.targetSize, 'UK')} UK); rim = cup bed = ${r.cup.bedFinal.toFixed(1)} cm`);
+  if (r.eyelets?.centers.length) {
+    const e = r.eyelets;
+    line(`Eyelets (centre back): ${e.centers.length} × Ø${(e.holeR * 20).toFixed(1)} mm hole / Ø${(e.outerR * 20).toFixed(1)} mm overall, ${e.pitch.toFixed(2)} cm apart (centre to centre).`);
+    line(`First eyelet ${e.top.toFixed(2)} cm from the top edge, last ${e.bottom.toFixed(2)} cm from the bottom edge.`);
+  }
   // test square
   y += 4;
   doc.setLineWidth(0.3);
@@ -101,6 +106,22 @@ export function exportPdf(project: Project, r: SolveResult, sa: number, paper: k
         doc.setLineDashPattern([], 0);
         doc.setLineWidth(0.6);
         for (const mk of p.marks) poly(mk, ox, oy, false);
+        for (const e of p.eyelets) {
+          const c = toMm(e.c);
+          const x = c.x + ox,
+            y = c.y + oy;
+          doc.setDrawColor(180, 83, 9);
+          doc.setLineWidth(0.15);
+          doc.setLineDashPattern([0.8, 0.5], 0);
+          doc.circle(x, y, e.R * 10, 'S');
+          doc.setDrawColor(0, 0, 0);
+          doc.setLineWidth(0.25);
+          doc.setLineDashPattern([], 0);
+          doc.circle(x, y, e.r * 10, 'S');
+          doc.setLineWidth(0.15);
+          doc.line(x - 1.5, y, x + 1.5, y);
+          doc.line(x, y - 1.5, x, y + 1.5);
+        }
         const lb = toMm(p.label);
         doc.setTextColor(0, 0, 0);
         doc.setFontSize(10);

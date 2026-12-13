@@ -13,10 +13,12 @@ import {
 } from '../model/types';
 import { add, dist, len, mul, norm, sub, dot, type Vec } from './geom';
 import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, type Prepared } from './deform';
-import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, seamsOf, type Seams } from './outline';
+import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, seamsOf, type Seams } from './outline';
 import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
+import { layoutEyelets, type EyeletLayout } from './eyelets';
+import { DEFAULT_EYELETS } from '../model/types';
 
 export interface PieceResult {
   piece: Piece;
@@ -89,6 +91,8 @@ export interface SolveResult {
   verts: VertReport[];
   seams: SeamReport[];
   cup?: CupReport;
+  /** lacing eyelets on the centre back piece */
+  eyelets?: EyeletLayout & { pieceId: string };
   warnings: string[];
 }
 
@@ -351,7 +355,23 @@ export function solve(project: Project): SolveResult {
   const { cupResult, cupPieces, corsetOut } = solveCups(project, corset, warnings);
   corset = corsetOut;
 
-  return { corset, cups: cupPieces, lines, verts, seams, cup: cupResult, warnings };
+  // ---- eyelets along centre back
+  let eyelets: SolveResult['eyelets'];
+  const es = { ...DEFAULT_EYELETS, ...project.eyelets };
+  const cb = corset[corset.length - 1];
+  if (es.enabled && cb) {
+    try {
+      const lay = layoutEyelets(cb.out, cb.seams.right, es);
+      if (lay) {
+        eyelets = { ...lay, pieceId: cb.piece.id };
+        warnings.push(...lay.warnings);
+      }
+    } catch (e) {
+      warnings.push(`Eyelets could not be placed: ${(e as Error).message}`);
+    }
+  }
+
+  return { corset, cups: cupPieces, lines, verts, seams, cup: cupResult, eyelets, warnings };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -422,7 +442,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
   const cupSrc = project.cupPieces.filter((p) => p.outline.length >= 3);
   const bedOriginal = bedPieces.reduce((s, c) => s + rangeLength(c.orig, c.cupLine), 0);
   const bedBefore = bedPieces.reduce((s, c) => s + rangeLength(c.out, c.cupLine), 0);
-  const rimOriginal = cupSrc.reduce((s, p) => s + rangeLength(p.outline, p.rim), 0);
+  const rimOriginal = cupSrc.reduce((s, p) => s + rimLength(p.outline, p), 0);
 
   if (!bedPieces.length && !cupSrc.length) return { cupResult: undefined, cupPieces: [] as CupPieceResult[], corsetOut: corset };
 
@@ -471,7 +491,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     const rimTarget = bedPieces.length ? bedFinal : rimOriginal * (scale ? scale.rim : 1);
     if (rimOriginal > 0) {
       const res = bisect(
-        (x) => cupSrc.reduce((s, p) => s + rangeLength(scaleCupPiece(p.outline, x, sy), p.rim), 0) - rimTarget,
+        (x) => cupSrc.reduce((s, p) => s + rimLength(scaleCupPiece(p.outline, x, sy), p), 0) - rimTarget,
         0.2,
         5,
       );
@@ -482,7 +502,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     }
     cupPieces = cupSrc.map((p) => ({ piece: p, orig: p.outline, out: scaleCupPiece(p.outline, sx, sy) }));
   }
-  const rimFinal = cupPieces.reduce((s, c) => s + rangeLength(c.out, c.piece.rim), 0);
+  const rimFinal = cupPieces.reduce((s, c) => s + rimLength(c.out, c.piece), 0);
 
   // cup seam pairs
   const labels = new Map<string, { piece: string; orig: number; now: number }[]>();

@@ -17,6 +17,13 @@ export function exportSvgString(r: SolveResult, sa: number): string {
     for (const l of p.lines)
       body += `<polyline points="${pts([l.a, l.b])}" stroke="${LINE_COLOR[l.key]}" stroke-width="0.03" stroke-dasharray="${l.ghost ? '0.1 0.1' : '0.4 0.1 0.1 0.1'}"/><text x="${(l.a.x + pad + 0.1).toFixed(2)}" y="${(l.a.y + pad - 0.1).toFixed(2)}" font-size="0.6" fill="${LINE_COLOR[l.key]}">${LINE_LABEL[l.key]}</text>`;
     for (const m of p.marks) body += `<polyline points="${pts(m)}" fill="none" stroke="#db2777" stroke-width="0.06"/>`;
+    for (const e of p.eyelets) {
+      const x = (e.c.x + pad).toFixed(3),
+        y = (e.c.y + pad).toFixed(3);
+      body += `<circle cx="${x}" cy="${y}" r="${e.R.toFixed(3)}" fill="none" stroke="#b45309" stroke-width="0.02" stroke-dasharray="0.08 0.05"/>`;
+      body += `<circle cx="${x}" cy="${y}" r="${e.r.toFixed(3)}" fill="none" stroke="#000" stroke-width="0.025"/>`;
+      body += `<path d="M${(e.c.x + pad - 0.15).toFixed(3)} ${y}h0.3M${x} ${(e.c.y + pad - 0.15).toFixed(3)}v0.3" stroke="#000" stroke-width="0.015"/>`;
+    }
     body += `<text x="${(p.label.x + pad).toFixed(2)}" y="${(p.label.y + pad).toFixed(2)}" font-size="1" text-anchor="middle">${p.name}</text>`;
     body += `<text x="${(p.label.x + pad).toFixed(2)}" y="${(p.label.y + pad + 0.8).toFixed(2)}" font-size="0.6" text-anchor="middle">${p.note}</text></g>\n`;
   }

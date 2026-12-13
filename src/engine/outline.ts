@@ -63,6 +63,16 @@ export function rangeLength(o: Anchor[], r: Range | undefined): number {
   return forwardSegs(o, r.from, r.to).reduce((s, i) => s + lengthC(segment(o, i)), 0);
 }
 
+/** All rim edges of a cup piece: the main rim plus any extra rim parts. */
+export function rimRanges(p: Piece): Range[] {
+  return [...(p.rim ? [p.rim] : []), ...(p.rimParts ?? [])];
+}
+
+/** Total rim length of a cup piece measured on outline `o` (the piece's own or its resized outline). */
+export function rimLength(o: Anchor[], p: Piece): number {
+  return rimRanges(p).reduce((s, r) => s + rangeLength(o, r), 0);
+}
+
 export function outlineLength(o: Anchor[]) {
   let s = 0;
   for (let i = 0; i < o.length; i++) s += lengthC(segment(o, i));

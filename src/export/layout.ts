@@ -1,5 +1,5 @@
 import type { SolveResult } from '../engine/solve';
-import { bbox, cubicBetween, flattenOutline, forwardIds } from '../engine/outline';
+import { bbox, cubicBetween, flattenOutline, forwardIds, rimRanges } from '../engine/outline';
 import { evalC, type Vec } from '../engine/geom';
 import { offsetPolygon } from './offset';
 import type { Anchor, LineKey } from '../model/types';
@@ -11,6 +11,7 @@ export interface LaidPiece {
   cut: Vec[]; // cutting line incl. seam allowance, placed
   lines: { key: LineKey; a: Vec; b: Vec; ghost: boolean }[];
   marks: Vec[][]; // highlighted ranges (cup line / rim), placed polylines
+  eyelets: { c: Vec; r: number; R: number }[]; // placed eyelet centres, hole radius, outer radius
   label: Vec;
 }
 
@@ -30,7 +31,7 @@ export function layoutForPrint(r: SolveResult, sa: number, gap = 3): { pieces: L
   let X = 0,
     rowH = 0;
   let Y = 0;
-  const place = (o: Anchor[], name: string, note: string, lines: LaidPiece['lines'], marks: Vec[][]) => {
+  const place = (o: Anchor[], name: string, note: string, lines: LaidPiece['lines'], marks: Vec[][], eyelets: LaidPiece['eyelets'] = []) => {
     const seam = flattenOutline(o, 0.01);
     const cut = offsetPolygon(seam, sa);
     const b = bbox(o);
@@ -48,18 +49,21 @@ export function layoutForPrint(r: SolveResult, sa: number, gap = 3): { pieces: L
       cut: cut.map(T),
       lines: lines.map((l) => ({ ...l, a: T(l.a), b: T(l.b) })),
       marks: marks.map((m) => m.map(T)),
+      eyelets: eyelets.map((e) => ({ ...e, c: T(e.c) })),
       label: T({ x: (b.minX + b.maxX) / 2, y: b.minY + (b.maxY - b.minY) * 0.42 }),
     });
     X += maxX - minX + gap;
     rowH = Math.max(rowH, maxY - minY);
   };
   for (const c of r.corset) {
+    const e = r.eyelets?.pieceId === c.piece.id ? r.eyelets : undefined;
     place(
       c.out,
       c.piece.name,
-      'Cut 2 (mirror)',
+      e ? `Cut 2 (mirror) · ${e.centers.length} eyelets, ${e.pitch.toFixed(2)} cm apart` : 'Cut 2 (mirror)',
       c.lines.map((l) => ({ key: l.key, a: l.L, b: l.R, ghost: l.ghostL || l.ghostR })),
       c.cupLine ? [rangePolyline(c.out, c.cupLine.from, c.cupLine.to)] : [],
+      e ? e.centers.map((p) => ({ c: p, r: e.holeR, R: e.outerR })) : [],
     );
   }
   const width1 = X;
@@ -67,7 +71,7 @@ export function layoutForPrint(r: SolveResult, sa: number, gap = 3): { pieces: L
     X = 0;
     Y += rowH + gap;
     rowH = 0;
-    for (const c of r.cups) place(c.out, c.piece.name, 'Cut 2 (mirror)', [], c.piece.rim ? [rangePolyline(c.out, c.piece.rim.from, c.piece.rim.to)] : []);
+    for (const c of r.cups) place(c.out, c.piece.name, 'Cut 2 (mirror)', [], rimRanges(c.piece).map((rr) => rangePolyline(c.out, rr.from, rr.to)));
   }
   return { pieces: out, width: Math.max(width1, X) - gap, height: Y + rowH };
 }

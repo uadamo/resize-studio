@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { SolveResult } from '../engine/solve';
 import { PatternPreview } from './PatternPreview';
 import { SolveError } from './SolveError';
-import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
+import { DEFAULT_EYELETS, LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LINE, type EyeletSettings, type LineKey, type MeasureInput, type Project } from '../model/types';
 import { lineOffsetsOf, normalize } from '../model/normalize';
 import { prepare } from '../engine/deform';
 import { dist } from '../engine/geom';
@@ -207,6 +207,8 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
         </label>
       </section>
 
+      <EyeletCard project={project} setProject={setProject} result={result} />
+
       <section className="card">
         <h3>Bust and cup</h3>
         <div className="form-grid">
@@ -286,6 +288,80 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
       ) : null}
     </aside>
     </div>
+  );
+}
+
+function EyeletCard({ project, setProject, result }: { project: Project; setProject: (p: Project) => void; result: SolveResult | null }) {
+  const es: EyeletSettings = { ...DEFAULT_EYELETS, ...project.eyelets };
+  const set = (patch: Partial<EyeletSettings>) => setProject({ ...project, eyelets: { ...es, ...patch } });
+  const cbName = project.pieces[project.pieces.length - 1]?.name ?? 'centre back';
+  const e = result?.eyelets;
+  const num = (v: number, on: (v: number) => void, step = 0.1, min = 0) => (
+    <input className="num" type="number" step={step} min={min} value={+v.toFixed(3)} onChange={(ev) => ev.target.value !== '' && on(Math.max(min, +ev.target.value))} />
+  );
+  return (
+    <section className="card">
+      <h3>Centre back eyelets</h3>
+      <label className="check">
+        <input type="checkbox" checked={es.enabled} onChange={(ev) => set({ enabled: ev.target.checked })} /> Add lacing eyelets to{' '}
+        <b>{cbName}</b> (the last piece), along its centre back edge
+      </label>
+      {es.enabled && (
+        <>
+          <p className="muted">
+            The spacing between the eyelets is always equal. Whatever length is left over goes to the top and bottom ends, so
+            those gaps can differ from the spacing.
+          </p>
+          <div className="row">
+            <label className="check">
+              <input type="radio" checked={es.mode === 'count'} onChange={() => set({ mode: 'count' })} /> Number of eyelets{' '}
+              {num(es.count, (v) => set({ count: Math.round(v) }), 1, 1)}: spread from the top end distance to the bottom end distance
+            </label>
+          </div>
+          <div className="row">
+            <label className="check">
+              <input type="radio" checked={es.mode === 'spacing'} onChange={() => set({ mode: 'spacing' })} /> Spacing{' '}
+              {num(es.spacing, (v) => set({ spacing: v }), 0.1, 0.1)} cm (centre to centre): as many eyelets as fit, centred
+            </label>
+          </div>
+          <div className="form-grid">
+            <label>
+              Hole diameter {num(es.hole * 10, (v) => set({ hole: v / 10 }), 0.5)} mm
+            </label>
+            <label>
+              Rim width {num(es.rim * 10, (v) => set({ rim: v / 10 }), 0.5)} mm → eyelet Ø {((es.hole + 2 * es.rim) * 10).toFixed(1)} mm
+            </label>
+            <label>
+              Centre back edge → eyelet centre {num(es.fromEdge, (v) => set({ fromEdge: v }))} cm
+            </label>
+            <label>
+              Top / bottom edge → nearest eyelet centre, at least {num(es.endMargin, (v) => set({ endMargin: v }))} cm
+            </label>
+          </div>
+          <p className="muted">
+            Distances are measured from the finished edges (the seam line, without seam allowance). Eyelets are placed on the
+            resized pattern.
+          </p>
+          {e && e.centers.length > 0 && (
+            <div className="size-box eyelet-summary">
+              <div>
+                <b>{e.centers.length}</b> eyelets, <b>{e.pitch.toFixed(2)} cm</b> apart (centre to centre)
+                {e.centers.length > 1 && <> · {((e.pitch - 2 * e.outerR) * 10).toFixed(1)} mm between the rims</>}
+              </div>
+              <div className="muted">
+                First eyelet {e.top.toFixed(2)} cm from the top edge, last {e.bottom.toFixed(2)} cm from the bottom edge. Rim edge{' '}
+                {((es.fromEdge - e.outerR) * 10).toFixed(1)} mm from the centre back edge. Eyelet line length {e.length.toFixed(2)} cm.
+              </div>
+              {e.warnings.map((w, i) => (
+                <div key={i} className="bad">
+                  {w}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
