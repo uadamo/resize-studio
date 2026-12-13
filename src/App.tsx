@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, set } from 'idb-keyval';
 import type { Project } from './model/types';
 import { demoProject, emptyProject } from './model/defaults';
@@ -11,7 +11,8 @@ import { download } from './export/svg';
 import { HelpPage } from './components/HelpPage';
 import { ErrorBoundary } from './components/SolveError';
 
-type Tab = 'pattern' | 'cups' | 'measure' | 'result' | 'help';
+type Tab = 'pattern' | 'cups' | 'measure' | 'result' | '3d' | 'help';
+const Corset3D = lazy(() => import('./components/Corset3D'));
 const KEY = 'resize-studio:project';
 
 export default function App() {
@@ -123,6 +124,7 @@ export default function App() {
               ['cups', '2 · Cup pattern'],
               ['measure', '3 · Measurements'],
               ['result', '4 · Result & export'],
+              ['3d', '5 · 3D view'],
               ['help', 'Help'],
             ] as [Tab, string][]
           ).map(([t, l]) => (
@@ -167,6 +169,11 @@ export default function App() {
         {tab === 'cups' && <PieceEditor key="cup" kind="cup" project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'measure' && <MeasurementsPanel onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} result={result} error={error} project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'result' && <ResultView project={project} setProject={setProject} result={result} error={error} onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} />}
+        {tab === '3d' && (
+          <Suspense fallback={<div className="panel">Loading the 3D view…</div>}>
+            <Corset3D project={project} result={result} error={error} />
+          </Suspense>
+        )}
         {tab === 'help' && <HelpPage />}
         </ErrorBoundary>
       </main>

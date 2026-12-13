@@ -11,9 +11,13 @@ A browser app that resizes corset patterns, cups included, from body measurement
    - Check the four corners. They decide which edges are the seams.
    - Drag the reference lines into place: underbust, waist, upper hip and hip. A line that falls outside a piece gets a dashed *ghost* extension so the piece is resized in proportion.
    - Mark the cup line on the front pieces.
+   - Set the grainline for each piece. The centre front piece can be cut on the fold.
 2. **Cup pattern**: trace the pieces of one cup with the rim at the bottom. Mark the rim, which is the edge sewn to the cup line. You can also label the seams between cup pieces so their lengths are checked.
-3. **Measurements**: enter target circumferences, vertical lengths (measured at centre front), ease, seam weights, full bust/underbust, apex-to-apex and neck-to-apex.
-4. **Result & export**: compare with the original, check the seam and cup report, and download a 1:1 tiled PDF (A4/Letter) or an SVG with the seam allowance you choose.
+3. **Measurements**: enter target circumferences, vertical lengths (measured at centre front), ease, seam weights, full bust/underbust, apex-to-apex and neck-to-apex. Add a lacing gap (overall or per line) and centre back eyelets.
+4. **Result & export**: compare with the original, check the seam and cup report, and download a full-size PDF (A4/Letter, pieces packed onto as few pages as possible) or an SVG.
+   - Seam allowance can differ for seams, top/bottom edges and centre back.
+   - Notches at every reference-line crossing, grainlines, fold brackets and an optional modesty panel are included.
+5. **3D view**: the resized pieces wrapped around an oval body form, with both halves, lacing, reference lines and the cups on a modelled breast. It shows proportions only, not fit.
 
 Projects are saved automatically in the browser (IndexedDB). You can also save them to and load them from `.resize.json` files.
 

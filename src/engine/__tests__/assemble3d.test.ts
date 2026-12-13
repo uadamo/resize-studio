@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import { demoProject } from '../../model/defaults';
+import { solve } from '../solve';
+import { assemble, gridMesh } from '../assemble3d';
+import { flattenOutline, signedArea } from '../outline';
+
+describe('3D assembly', () => {
+  it('grid mesh covers the polygon', () => {
+    const poly = [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 3 }, { x: 2, y: 1.5 }, { x: 0, y: 3 }];
+    const g = gridMesh(poly, 1);
+    let A = 0;
+    for (let k = 0; k < g.tri.length; k += 3) A += Math.abs(signedArea([g.pts[g.tri[k]], g.pts[g.tri[k + 1]], g.pts[g.tri[k + 2]]]));
+    expect(A).toBeCloseTo(Math.abs(signedArea(poly)), 3);
+  });
+  it('wraps the demo corset: girth = 2 × pattern widths + gap, cup dome raised', () => {
+    const r = solve(demoProject());
+    const t0 = performance.now();
+    const a = assemble(r, { depthRatio: 0.78, gap: 5 });
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(a.pieces.length).toBe(r.corset.length);
+    const w = r.lines.find((l) => l.key === 'waist')!;
+    const g = a.girth.find((x) => x.key === 'waist')!;
+    expect(g.cm).toBeCloseTo(w.achieved + 5, 0);
+    expect(a.cup && a.cup.height).toBeGreaterThan(1);
+    // the cup covers as much of the modelled breast as the cup pieces' area
+    const cupArea = r.cups.reduce((s, c) => s + Math.abs(signedArea(flattenOutline(c.out, 0.05))), 0);
+    const P = a.cup!.positions, I = a.cup!.indices;
+    let A = 0;
+    for (let k = 0; k < I.length; k += 3) {
+      const [p, q, w] = [I[k], I[k + 1], I[k + 2]].map((i) => [P[3 * i], P[3 * i + 1], P[3 * i + 2]]);
+      const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], v = [w[0] - p[0], w[1] - p[1], w[2] - p[2]];
+      A += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+    }
+    expect(a.cup!.full || Math.abs(A - cupArea) / cupArea < 0.05).toBe(true);
+  });
+});

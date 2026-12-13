@@ -1,0 +1,210 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { gapAt, type SolveResult } from '../engine/solve';
+import { assemble, type Mesh3, type V3 } from '../engine/assemble3d';
+import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
+
+interface Props {
+  project: Project;
+  result: SolveResult | null;
+  error: string | null;
+}
+
+const FABRIC = ['#e9d8cf', '#dcc5ba'];
+
+function geometry(m: Mesh3, mirror: boolean) {
+  const g = new THREE.BufferGeometry();
+  const pos = mirror ? m.positions.map((v, i) => (i % 3 === 0 ? -v : v)) : m.positions;
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const idx = mirror ? m.indices.map((_, i, a) => a[i - (i % 3) + [0, 2, 1][i % 3]]) : m.indices;
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+const lineObj = (pts: V3[], color: string, mirror: boolean) =>
+  new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
+
+export default function Corset3D({ project, result, error }: Props) {
+  const host = useRef<HTMLDivElement>(null);
+  const [depth, setDepth] = useState(0.78);
+  const [both, setBoth] = useState(true);
+  const [showLines, setShowLines] = useState(true);
+  const [showCup, setShowCup] = useState(true);
+  const [wire, setWire] = useState(false);
+  const view = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; group: THREE.Group; framed: boolean } | null>(null);
+
+  const gap = useMemo(() => {
+    if (!result) return 0;
+    const ks = result.lines.map((l) => l.key);
+    return ks.length ? ks.reduce((s, k) => s + gapAt(project.m, k), 0) / ks.length : (project.m.lacingGap ?? 0);
+  }, [project.m, result]);
+
+  const asm = useMemo(() => {
+    if (!result) return null;
+    try {
+      return assemble(result, { depthRatio: depth, gap });
+    } catch (e) {
+      console.error(e);
+      return null;
+    }
+  }, [result, depth, gap]);
+
+  // set up three.js once
+  useEffect(() => {
+    const el = host.current!;
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setClearColor(0xf6f5f3);
+    el.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7f78, 1.6));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    sun.position.set(40, 60, 80);
+    scene.add(sun);
+    const back = new THREE.DirectionalLight(0xffffff, 0.6);
+    back.position.set(-50, 10, -60);
+    scene.add(back);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 2000);
+    camera.position.set(45, 10, 110);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    const group = new THREE.Group();
+    scene.add(group);
+    view.current = { renderer, scene, camera, controls, group, framed: false };
+    const resize = () => {
+      const w = el.clientWidth,
+        h = el.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / Math.max(1, h);
+      camera.updateProjectionMatrix();
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(el);
+    resize();
+    let raf = 0;
+    const loop = () => {
+      controls.update();
+      renderer.render(scene, camera);
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      controls.dispose();
+      renderer.dispose();
+      el.removeChild(renderer.domElement);
+      view.current = null;
+    };
+  }, []);
+
+  // (re)build the model
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    const g = v.group;
+    for (const c of [...g.children]) {
+      g.remove(c);
+      c.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+        else mat?.dispose();
+      });
+    }
+    if (!asm) return;
+    const halves = both ? [false, true] : [false];
+    for (const mirror of halves) {
+      asm.pieces.forEach((p, i) => {
+        const mat = new THREE.MeshStandardMaterial({ color: FABRIC[i % 2], roughness: 0.85, side: THREE.DoubleSide, wireframe: wire, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+        g.add(new THREE.Mesh(geometry(p.mesh, mirror), mat));
+        g.add(lineObj(p.outline, '#5b4a42', mirror));
+      });
+      if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror));
+      if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror));
+      if (showCup && asm.cup) {
+        const mat = new THREE.MeshStandardMaterial({ color: '#f3e6df', roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 0.95 });
+        g.add(new THREE.Mesh(geometry(asm.cup, mirror), mat));
+        g.add(new THREE.Mesh(geometry(asm.cup.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false })));
+        if (asm.cup.edge.length > 1) g.add(lineObj(asm.cup.edge, '#5b4a42', mirror));
+      }
+      for (const e of asm.eyelets) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(Math.max(0.25, e.R * 0.75), Math.max(0.08, e.R * 0.25), 8, 20), new THREE.MeshStandardMaterial({ color: '#9ca3af', metalness: 0.8, roughness: 0.3 }));
+        ring.position.set(mirror ? -e.c.x : e.c.x, e.c.y, e.c.z);
+        ring.lookAt(ring.position.x + (mirror ? -e.n.x : e.n.x), ring.position.y + e.n.y, ring.position.z + e.n.z);
+        g.add(ring);
+      }
+    }
+    // lacing: criss-cross between the two halves
+    if (both && asm.eyelets.length > 1) {
+      const E = asm.eyelets;
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k < E.length - 1; k++) {
+        const a = E[k].c,
+          b = E[k + 1].c;
+        pts.push(new THREE.Vector3(a.x, a.y, a.z), new THREE.Vector3(-b.x, b.y, b.z), new THREE.Vector3(-a.x, a.y, a.z), new THREE.Vector3(b.x, b.y, b.z));
+      }
+      g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: '#1f2328' })));
+    }
+    if (!v.framed) {
+      const b = asm.bounds;
+      const cy = (b.min.y + b.max.y) / 2;
+      v.controls.target.set(0, cy, 0);
+      const H = b.max.y - b.min.y;
+      v.camera.position.set(H * 0.9, cy + H * 0.55, H * 2.2);
+      v.framed = true;
+    }
+  }, [asm, both, showLines, showCup, wire]);
+
+  const resetView = () => {
+    if (view.current) view.current.framed = false;
+    setDepth((d) => d + 1e-9);
+  };
+
+  return (
+    <div className="panel view3d">
+      <div className="view3d-bar">
+        <label>
+          Body depth{' '}
+          <input type="range" min={0.55} max={1} step={0.01} value={depth} onChange={(e) => setDepth(+e.target.value)} /> {Math.round(depth * 100)}% of width
+        </label>
+        <label>
+          <input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} /> Both halves
+        </label>
+        <label>
+          <input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Reference lines
+        </label>
+        <label>
+          <input type="checkbox" checked={showCup} onChange={(e) => setShowCup(e.target.checked)} /> Cups
+        </label>
+        <label>
+          <input type="checkbox" checked={wire} onChange={(e) => setWire(e.target.checked)} /> Wireframe
+        </label>
+        <button onClick={resetView}>Reset view</button>
+      </div>
+      {error && <div className="warn">{error}</div>}
+      <div className="view3d-canvas" ref={host} />
+      {asm && (
+        <div className="view3d-info">
+          <span>
+            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection, and the cup covers it up to the
+            height its pieces' area allows. It is a preview of proportions, not a fitting.
+          </span>
+          {asm.girth.length > 0 && (
+            <span className="view3d-girth">
+              {asm.girth.map((g) => (
+                <span key={g.key} style={{ color: LINE_COLOR[g.key] }}>
+                  {LINE_LABEL[g.key]} {g.cm.toFixed(1)} cm
+                </span>
+              ))}
+              {gap > 0 && <span>(incl. {gap.toFixed(1)} cm lacing gap)</span>}
+              {asm.cup && <span>Breast projection {asm.cup.height.toFixed(1)} cm{asm.cup.full ? ' · the cup pieces cover the whole modelled breast' : ''}</span>}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

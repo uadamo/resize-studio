@@ -11,6 +11,8 @@ export function HelpPage() {
             four corners (TL/TR/BL/BR) — they decide which edges are seams. Drag the coloured reference lines (underbust, waist, upper
             hip, hip) to their place. If a piece does not reach a line, put the line where it belongs: the piece is extended as a dashed
             <i> ghost</i> so it is resized in proportion. Mark the cup line (where the cup is sewn) on the front pieces.
+            Under the piece name, set the grainline (an angle from vertical, or along the left edge). The centre front piece can be
+            marked <i>Cut on the fold</i>: it is then cut as one piece with no seam allowance on the fold.
             Under <b>Seams</b>, compare each edge with the neighbouring piece's edge (shown mirrored, orange dashed). <i>Match &amp;
             lock</i> makes the two edges mirror images of each other (their average shape, or one piece's shape). They are then
             equally long and every line meets at the same point. A locked seam stays that way: reshaping one edge reshapes the
@@ -25,14 +27,24 @@ export function HelpPage() {
             <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
             shown next to them. Under <b>Centre back eyelets</b> you can add lacing eyelets to the last piece: give the number (or the
             spacing), the hole size, the rim width and the distance from the centre back edge. The eyelets are always evenly spaced;
-            the leftover length goes to the top and bottom ends.
+            the leftover length goes to the top and bottom ends. A <b>lacing gap</b> makes the corset that much smaller than the body
+            so the back stays open (5 cm is common; the gap can differ per line). The pattern target is body + ease − gap.
           </li>
           <li>
             <b>Result.</b> Compare with the original, check the seam table and warnings, and download a full-size PDF with the
             seam allowance you choose. Pieces are packed onto as few pages as possible and kept whole, turned if that helps. Only a
             piece too large for one page at any angle is split into parts. Each part ends at a numbered blue join line, and one of
             the two parts carries a grey 1 cm overlap strip. Cut the other part along its join line and lay it on the strip so the
-            join lines and tick marks meet.
+            join lines and tick marks meet. The seam allowance can be set separately for the top and bottom edges (0 when they are
+            bound) and for centre back. Notches mark where every reference line crosses a seam, so the pieces line up when sewing.
+            Grainlines, <i>place on fold</i> brackets and an optional modesty panel (as wide as the lacing gap + 8 cm) are included.
+          </li>
+          <li>
+            <b>3D view.</b> The resized pieces sewn together, as an approximate model: at every height the pieces are laid side by
+            side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
+            breast is a dome over the cup line, as deep as the bra size's projection; the cup covers it as far as the cup pieces'
+            area reaches. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
+            proportions, not fit.
           </li>
         </ol>
       </section>
