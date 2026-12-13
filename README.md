@@ -17,7 +17,7 @@ A browser app that resizes corset patterns, cups included, from body measurement
 4. **Result & export**: compare with the original, check the seam and cup report, and download a full-size PDF (A4/Letter, pieces packed onto as few pages as possible) or an SVG.
    - Seam allowance can differ for seams, top/bottom edges and centre back.
    - Notches at every reference-line crossing, grainlines, fold brackets and an optional modesty panel are included.
-5. **3D view**: the resized pieces wrapped around an oval body form, with both halves, lacing, reference lines and the cup pieces laid on a modelled breast (lower pieces along the cup line, joined along their common lines; the upper piece hung from the line it shares with them, placed by the start and end points of their edges). It shows proportions only, not fit.
+5. **3D view**: the resized pieces wrapped around an oval body form, with both halves, lacing, reference lines and the cup pieces laid on a modelled breast. The breast holds the average measured volume for the bra size in a teardrop shape (see Method). Pieces whose rim is their main edge go along the cup line; others hang from the line they share with those, on its far side. All are joined along their common lines by start and end points. It shows proportions only, not fit.
 
 Projects are saved automatically in the browser (IndexedDB). You can also save them to and load them from `.resize.json` files.
 
@@ -29,6 +29,8 @@ Projects are saved automatically in the browser (IndexedDB). You can also save t
 - **Cups.** The size follows EN 13402: band = underbust rounded to 5 cm, and each 2 cm of bust − underbust is one cup size (A = 12–14 cm). UK and US sizes come from the standard conversion tables. Each breast is modelled as a spherical cap:
   - root (wire) width increases about 0.6 cm per sister-size step
   - projection is solved from the bust difference.
+
+  For the 3D view the breast instead holds the average measured volume for the size: medians of about 225 ml (A), 425 ml (B), 700 ml (C) and 950 ml (D or larger) per breast from a Lund University study of bra size and breast volume (taken as band 75; one band step counts as one cup step). This agrees with 3D-scan data (median ≈ 515 ml). It is shaped as a teardrop over the cup line: full below the nipple (which sits ~45 % up the root) and a straight slope above it.
 
   The cup pattern is scaled along the rim and toward the apex by the model's ratios. Its rim is then fitted exactly to the corset's cup line, whose depth is set by waist → underbust (its two outer ends stay fixed). The cup scaled by bra size alone can be shown as an overlay for comparison.
 

@@ -50,9 +50,12 @@ export function HelpPage() {
           <li>
             <b>3D view.</b> The resized pieces sewn together, as an approximate model: at every height the pieces are laid side by
             side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
-            breast is a dome over the cup line, as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces
-            side by side along the cup line and joined along their common lines; the upper piece hangs from the line it shares
-            with them, all positioned by the start and end points of their edges. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
+            breast sits on the cup line and holds the average measured volume for the bra size (about 225 ml for 75A, 425 ml for 75B,
+            700 ml for 75C, 950 ml for 75D; sister sizes count as one step), in a teardrop shape: full and round below the nipple,
+            a straight slope above it. Its projection is whatever that volume needs over the cup line. The cup pieces are laid
+            over it: pieces whose rim is their main edge along the cup line; a piece with only a short rim (such as an upper piece
+            reaching centre front) from the line it shares with those, on the far side of it, so it goes up. Everything is
+            joined along the common lines by their start and end points. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
             proportions, not fit.
           </li>
         </ol>

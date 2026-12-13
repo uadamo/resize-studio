@@ -4,7 +4,7 @@ import type { Anchor, LineKey, Range } from '../model/types';
 import { cubicBetween, flattenOutline, forwardIds, indexOfId, rangeIds, rimRanges, signedArea } from './outline';
 import { evalC, type Vec } from './geom';
 import { inside } from './eyelets';
-import { breastModel } from './sizing';
+import { breastVolume } from './sizing';
 import { cupTopology } from '../model/cupTopology';
 
 /**
@@ -35,8 +35,11 @@ export interface Assembly {
   pieces: AssembledPiece[];
   lines: { key: LineKey; pts: V3[] }[];
   cupLine: V3[];
-  /** the cup: `height` is the breast projection used, `edge` its top edge, `full` when the cup pieces cover more than the whole modelled breast */
-  cup?: Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3 };
+  /**
+   * the cup: `height` is the breast's projection and `volume` its volume (ml, measured averages for the bra size),
+   * `edge` the cup's top edge (without cup pieces), `full` when the cup pieces cover more than the whole modelled breast
+   */
+  cup?: Mesh3 & { height: number; volume: number; edge: V3[]; full: boolean; breast: Mesh3 };
   /** the cup pieces placed on the breast: lower pieces along the cup line, upper pieces on the middle seam */
   cupPieces: CupPiece3[];
   /** common lines between cup pieces, on the breast */
@@ -405,8 +408,9 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
 
   const cupArea = r.cups.reduce((s, c) => s + Math.abs(signedArea(flattenOutline(c.out, 0.05))), 0);
   const cr = r.cup;
-  const projection = cr ? (cr.scale?.m1.projection ?? breastModel(cr.originalSize).projection) : undefined;
-  const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
+  // the breast holds the volume measured for the bra size (see breastVolume)
+  const volume = cr ? breastVolume(cr.targetSize ?? cr.originalSize) : 500;
+  const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, volume, onBody) : undefined;
   type Placed = { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo };
   let placed: Placed = { pieces: [], lines: [] };
   if (dm)
@@ -417,7 +421,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       console.error(e);
       placed = { pieces: [], lines: [], info: { rimOrder: [], lines: [], notes: ['The cup pieces could not be put together in 3D, so only the corset is shown.'] } };
     }
-  const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, edge: dm.edge, full: dm.full, breast: dm.breast };
+  const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, volume, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
   const eyelets: Assembly['eyelets'] = [];
@@ -453,13 +457,6 @@ const v3 = {
   },
 };
 
-function segDist(p: Vec, a: Vec, b: Vec) {
-  const abx = b.x - a.x,
-    aby = b.y - a.y;
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / (abx * abx + aby * aby || 1)));
-  return Math.hypot(a.x + abx * t - p.x, a.y + aby * t - p.y);
-}
-
 function clipHalf(poly: Vec[], n: Vec, c: number): Vec[] {
   // keep the part with p·n <= c
   const out: Vec[] = [];
@@ -479,12 +476,19 @@ function clipHalf(poly: Vec[], n: Vec, c: number): Vec[] {
 }
 
 /**
- * The cup. Worked out on the body surface (arc length s, height h): the cup line is the lower half of the breast's
- * root and an arc over it closes the root. The breast is a dome over the root, projecting `projection` cm at its
- * middle. The cup covers it from the cup line up to a straight top edge, placed so that the covered area equals the
- * area of the cup pieces.
+ * The breast. Worked out on the body surface (arc length s, height h): the cup line is the lower half of the breast's
+ * root and an arc over it closes the root. Over the root the breast is a teardrop: full and round below the apex,
+ * a straighter slope above it, the apex a little below the middle of the root. Its height (projection) is whatever
+ * holds `volume` ml over that root. Without cup pieces, the cup covers it from the cup line up to a straight top
+ * edge, placed so that the covered area equals the area of the cup pieces.
  */
-function dome(rim: Vec[], area: number, cell: number, projection: number | undefined, onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 }): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf }) | undefined {
+function dome(
+  rim: Vec[],
+  area: number,
+  cell: number,
+  volume: number,
+  onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 },
+): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf }) | undefined {
   const p0 = rim[0],
     p1 = rim[rim.length - 1];
   const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
@@ -496,32 +500,89 @@ function dome(rim: Vec[], area: number, cell: number, projection: number | undef
   // the cup line dips below its chord; the root's upper half goes the other way
   if (Math.max(...rim.map(side)) > -Math.min(...rim.map(side))) up = { x: -up.x, y: -up.y };
   const dip = -Math.min(...rim.map(side));
-  const hUp = Math.max(dip, 0.5 * span);
+  const hUp = Math.max(dip, 0.55 * span);
   const loop = [...rim];
   const N = 24;
   for (let k = 1; k < N; k++) {
     const t = Math.PI * (k / N);
     loop.push({ x: mid.x + ux.x * (span / 2) * Math.cos(t) + up.x * hUp * Math.sin(t), y: mid.y + ux.y * (span / 2) * Math.cos(t) + up.y * hUp * Math.sin(t) });
   }
-  const dBound = (q: Vec) => {
-    let d = Infinity;
-    for (let i = 0; i < loop.length; i++) d = Math.min(d, segDist(q, loop[i], loop[(i + 1) % loop.length]));
-    return d;
+  // the apex, ~45 % of the way up the root
+  const apex = { x: mid.x + up.x * (-dip + 0.45 * (dip + hUp)), y: mid.y + up.y * (-dip + 0.45 * (dip + hUp)) };
+  const rayDist = (o: Vec, d: Vec) => {
+    let best = Infinity;
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i],
+        b = loop[(i + 1) % loop.length];
+      const ex = b.x - a.x,
+        ey = b.y - a.y;
+      const den = d.x * ey - d.y * ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((a.x - o.x) * ey - (a.y - o.y) * ex) / den;
+      const u = ((a.x - o.x) * d.y - (a.y - o.y) * d.x) / den;
+      if (t > 0 && u >= -1e-9 && u <= 1 + 1e-9) best = Math.min(best, t);
+    }
+    return best;
   };
-  const probe = gridMesh(loop, cell);
-  const dMax = Math.max(1e-6, ...probe.pts.map(dBound));
-  const H = projection ?? 0.45 * span;
-  // spherical cap profile over the root (as in the breast model): projection H, base radius dMax
-  const R = (dMax * dMax + H * H) / (2 * H);
-  const lift = (q: Vec, extra = 0.03) => {
-    if (!inside(loop, q)) return extra;
-    const rho = Math.max(0, dMax - dBound(q));
-    return Math.max(0, Math.sqrt(Math.max(0, R * R - rho * rho)) - (R - H)) + extra;
+  /** the teardrop's height over the root, 0…1 */
+  const shape = (q: Vec) => {
+    if (!inside(loop, q)) return 0;
+    const dx = q.x - apex.x,
+      dy = q.y - apex.y;
+    const r = Math.hypot(dx, dy);
+    if (r < 1e-9) return 1;
+    const d = { x: dx / r, y: dy / r };
+    const R = rayDist(apex, d);
+    if (!Number.isFinite(R) || R <= 0) return 0;
+    const t = Math.min(1, r / R);
+    const w = (d.x * up.x + d.y * up.y + 1) / 2;
+    const sw = w * w * (3 - 2 * w);
+    const lower = 1 - Math.pow(t, 2.4); // full and round, meeting the chest steeply (but not vertically)
+    const upper = Math.pow(Math.max(0, 1 - Math.pow(t, 1.5)), 1.6);
+    return lower * (1 - sw) + upper * sw;
+  };
+  // a raster of the shape, for fast lookups (and the volume under it)
+  const G = 0.25;
+  const xs = loop.map((q) => q.x),
+    ys = loop.map((q) => q.y);
+  const gx0 = Math.min(...xs) - G,
+    gy0 = Math.min(...ys) - G;
+  const nx = Math.ceil((Math.max(...xs) + G - gx0) / G) + 1,
+    ny = Math.ceil((Math.max(...ys) + G - gy0) / G) + 1;
+  const ras = new Float64Array(nx * ny);
+  let integral = 0;
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const v = shape({ x: gx0 + i * G, y: gy0 + j * G });
+      ras[j * nx + i] = v;
+      integral += v * G * G;
+    }
+  const H = Math.min(1.3 * span, Math.max(1, volume / Math.max(1e-6, integral)));
+  const shapeAt = (q: Vec) => {
+    const fx = (q.x - gx0) / G,
+      fy = (q.y - gy0) / G;
+    const i = Math.floor(fx),
+      j = Math.floor(fy);
+    if (i < 0 || j < 0 || i >= nx - 1 || j >= ny - 1) return 0;
+    const tx = fx - i,
+      ty = fy - j;
+    const r0 = ras[j * nx + i] * (1 - tx) + ras[j * nx + i + 1] * tx;
+    const r1 = ras[(j + 1) * nx + i] * (1 - tx) + ras[(j + 1) * nx + i + 1] * tx;
+    return r0 * (1 - ty) + r1 * ty;
+  };
+  const lift = (q: Vec, extra = 0.03) => H * shape(q) + extra;
+  // the breast stands out along a blend of the body's normal and the normal at its apex, so that near the side of the
+  // body it still points forward rather than sideways
+  const nA = onBody(apex.x, apex.y).n;
+  const out = (q: Vec, l: number): V3 => {
+    const b = onBody(q.x, q.y);
+    const d = v3.unit({ x: 0.35 * b.n.x + 0.65 * nA.x, y: 0.35 * b.n.y + 0.65 * nA.y, z: 0.35 * b.n.z + 0.65 * nA.z });
+    return { x: b.v.x + d.x * l, y: b.v.y + d.y * l, z: b.v.z + d.z * l };
   };
   const make = (c: number) => {
     const poly = clipHalf(loop, up, c + mid.x * up.x + mid.y * up.y);
     const g = poly.length >= 3 ? gridMesh(poly, cell * 0.8) : { pts: [], tri: [] };
-    const V = g.pts.map((q) => onBody(q.x, q.y, lift(q)).v);
+    const V = g.pts.map((q) => out(q, lift(q)));
     let A = 0;
     for (let k = 0; k < g.tri.length; k += 3) {
       const x = v3.cross(v3.sub(V[g.tri[k + 1]], V[g.tri[k]]), v3.sub(V[g.tri[k + 2]], V[g.tri[k]]));
@@ -547,13 +608,22 @@ function dome(rim: Vec[], area: number, cell: number, projection: number | undef
   for (let k = 0; k <= 40; k++) {
     const t = -span + (2 * span * k) / 40;
     const q = { x: mid.x + ux.x * t + up.x * cTop, y: mid.y + ux.y * t + up.y * cTop };
-    if (inside(loop, q)) edge.push(onBody(q.x, q.y, lift(q) + 0.05).v);
+    if (inside(loop, q)) edge.push(out(q, lift(q) + 0.05));
   }
   const positions: number[] = [];
   for (const v of best.V) positions.push(v.x, v.y, v.z);
   const whole = make(hUp + 0.01);
   const breast = { positions: whole.V.flatMap((v) => [v.x, v.y, v.z]), indices: whole.g.tri };
-  return { positions, indices: best.g.tri, height: H, edge: full ? [] : edge, full, breast, up, surf: (q: Vec, extra = 0.03) => onBody(q.x, q.y, lift(q, extra)).v };
+  return {
+    positions,
+    indices: best.g.tri,
+    height: H,
+    edge: full ? [] : edge,
+    full,
+    breast,
+    up,
+    surf: (q: Vec, extra = 0.03) => out(q, H * shapeAt(q) + extra),
+  };
 }
 
 // ---------------------------------------------------------------- cup pieces on the breast
@@ -602,14 +672,21 @@ class SurfPath {
 /** walk from q0 in direction `dir` (s,h coordinates) until `d` cm have been covered on the surface */
 function march(q0: Vec, dir: Vec, d: number, surf: Surf): Vec {
   if (d <= 1e-6) return q0;
-  const step = 0.25;
+  let step = 0.25;
   let q = q0,
     P = surf(q0),
     acc = 0;
-  for (let k = 0; k < 800; k++) {
+  for (let k = 0; k < 2000; k++) {
     const qn = { x: q.x + dir.x * step, y: q.y + dir.y * step };
     const Pn = surf(qn);
     const l = d3(P, Pn);
+    // where the surface is steep, a step covers much more of it: take smaller steps there
+    if (l > 0.3 && step > 0.01) {
+      step /= 2;
+      k--;
+      continue;
+    }
+    if (l < 0.1 && step < 0.25) step = Math.min(0.25, step * 2);
     if (acc + l >= d) {
       const t = (d - acc) / (l || 1e-9);
       return { x: q.x + (qn.x - q.x) * t, y: q.y + (qn.y - q.y) * t };
@@ -769,7 +846,13 @@ const plLen = (pl: Vec[]) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pl
  *    (start to start, end to end, the middle points of a side), are moved to one position — on the cup line where one
  *    of them is on a rim, else their average — and each piece follows smoothly.
  */
-function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell: number): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
+function placeCupPieces(
+  r: SolveResult,
+  rimSH: Vec[],
+  surf: Surf,
+  up: Vec,
+  cell: number,
+): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
   type CR = (typeof r.cups)[number];
   const cups = r.cups;
   const topo = cupTopology(cups.map((c) => ({ piece: c.piece, o: c.out })));
@@ -932,7 +1015,11 @@ function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell:
     const t = { x: pts.reduce((a, q) => a + q.x, 0) / pts.length, y: pts.reduce((a, q) => a + q.y, 0) / pts.length };
     for (const m of ms) cons[m.pi].push({ p: m.p, t });
   }
-  const maps = cups.map((_, pi) => (base[pi] ? warp(base[pi], cons[pi]) : undefined));
+  const meshes = cups.map((c) => {
+    const poly = flattenOutline(c.out, 0.03);
+    return { poly, g: gridMesh(poly, Math.min(0.6, cell * 0.7)) };
+  });
+  const maps = cups.map((_, pi) => (base[pi] ? smoothShift(base[pi], cons[pi], meshes[pi].g) : undefined));
 
   const pieces: CupPiece3[] = [];
   cups.forEach((c, pi) => {
@@ -941,8 +1028,7 @@ function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell:
       info.notes.push(`${c.piece.name} isn't joined to the rim or to a placed piece, so it isn't shown.`);
       return;
     }
-    const poly = flattenOutline(c.out, 0.03);
-    const g = gridMesh(poly, cell * 0.7);
+    const { poly, g } = meshes[pi];
     const positions: number[] = [];
     for (const q of g.pts) {
       const v = surf(f(q), 0.3);
@@ -970,58 +1056,115 @@ function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell:
 }
 
 /**
- * Moves `base` so that each constraint point lands on its target, bending the piece as little as possible in between
- * (a thin-plate spline through the shifts).
+ * Moves `base` so that each constraint point lands on its target; in between, every point of the piece moves by a
+ * smooth blend of the nearby constraints' shifts (a harmonic field over the piece's mesh). Unlike a spline it never
+ * moves anything further than the constraints themselves move, so pieces cannot fold away or shoot off.
  */
-function warp(base: (p: Vec) => Vec, cons0: { p: Vec; t: Vec }[]): (p: Vec) => Vec {
-  // thin out constraints that are very close together (they would make the system ill-conditioned)
-  const cons: { p: Vec; dx: number; dy: number }[] = [];
-  for (const c of cons0) {
-    if (cons.some((k) => Math.hypot(k.p.x - c.p.x, k.p.y - c.p.y) < 0.25)) continue;
-    const b = base(c.p);
-    cons.push({ p: c.p, dx: c.t.x - b.x, dy: c.t.y - b.y });
-  }
-  if (!cons.length || cons.every((c) => Math.abs(c.dx) + Math.abs(c.dy) < 1e-9)) return base;
-  const n = cons.length;
-  const U = (r: number) => (r < 1e-9 ? 0 : r * r * Math.log(r));
-  const N = n + 3;
-  // [K + λI  P; Pᵀ 0] [w; a] = [d; 0]
-  const M: number[][] = Array.from({ length: N }, () => new Array(N + 2).fill(0));
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) M[i][j] = U(Math.hypot(cons[i].p.x - cons[j].p.x, cons[i].p.y - cons[j].p.y));
-    M[i][i] += 1e-3;
-    M[i][n] = 1;
-    M[i][n + 1] = cons[i].p.x;
-    M[i][n + 2] = cons[i].p.y;
-    M[n][i] = 1;
-    M[n + 1][i] = cons[i].p.x;
-    M[n + 2][i] = cons[i].p.y;
-    M[i][N] = cons[i].dx;
-    M[i][N + 1] = cons[i].dy;
-  }
-  // Gaussian elimination with partial pivoting
-  for (let c = 0; c < N; c++) {
-    let piv = c;
-    for (let r = c + 1; r < N; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    if (Math.abs(M[piv][c]) < 1e-12) continue;
-    [M[c], M[piv]] = [M[piv], M[c]];
-    for (let r = 0; r < N; r++) {
-      if (r === c) continue;
-      const f = M[r][c] / M[c][c];
-      if (!f) continue;
-      for (let k = c; k < N + 2; k++) M[r][k] -= f * M[c][k];
+function smoothShift(base: (p: Vec) => Vec, cons: { p: Vec; t: Vec }[], g: { pts: Vec[]; tri: number[] }): (p: Vec) => Vec {
+  const n = g.pts.length;
+  if (!cons.length || !n) return base;
+  const nb: Set<number>[] = g.pts.map(() => new Set());
+  for (let k = 0; k < g.tri.length; k += 3)
+    for (let j = 0; j < 3; j++) {
+      const a = g.tri[k + j],
+        b = g.tri[k + ((j + 1) % 3)];
+      nb[a].add(b);
+      nb[b].add(a);
     }
-  }
-  const sol = M.map((row, i) => (Math.abs(row[i]) < 1e-12 ? [0, 0] : [row[N] / row[i], row[N + 1] / row[i]]));
-  return (p) => {
-    const b = base(p);
-    let dx = sol[n][0] + sol[n + 1][0] * p.x + sol[n + 2][0] * p.y,
-      dy = sol[n][1] + sol[n + 1][1] * p.x + sol[n + 2][1] * p.y;
+  const adj = nb.map((s) => [...s]);
+  const B = g.pts.map(base);
+  // each constraint pins the mesh vertex nearest to it (averaged when several land on one)
+  const acc = new Map<number, { x: number; y: number; n: number }>();
+  for (const c of cons) {
+    let bi = 0,
+      bd = Infinity;
     for (let i = 0; i < n; i++) {
-      const u = U(Math.hypot(p.x - cons[i].p.x, p.y - cons[i].p.y));
-      dx += sol[i][0] * u;
-      dy += sol[i][1] * u;
+      const d = (g.pts[i].x - c.p.x) ** 2 + (g.pts[i].y - c.p.y) ** 2;
+      if (d < bd) {
+        bd = d;
+        bi = i;
+      }
     }
-    return { x: b.x + dx, y: b.y + dy };
+    const b = B[bi];
+    const a = acc.get(bi) ?? { x: 0, y: 0, n: 0 };
+    acc.set(bi, { x: a.x + c.t.x - b.x, y: a.y + c.t.y - b.y, n: a.n + 1 });
+  }
+  const dx = new Float64Array(n),
+    dy = new Float64Array(n);
+  const fixed = new Uint8Array(n);
+  for (const [i, a] of acc) {
+    dx[i] = a.x / a.n;
+    dy[i] = a.y / a.n;
+    fixed[i] = 1;
+  }
+  // start from the nearest pinned shift, then relax (over-relaxed Gauss–Seidel)
+  const pinned = [...acc.keys()];
+  for (let i = 0; i < n; i++) {
+    if (fixed[i]) continue;
+    let bj = pinned[0],
+      bd = Infinity;
+    for (const j of pinned) {
+      const d = (g.pts[i].x - g.pts[j].x) ** 2 + (g.pts[i].y - g.pts[j].y) ** 2;
+      if (d < bd) {
+        bd = d;
+        bj = j;
+      }
+    }
+    dx[i] = dx[bj];
+    dy[i] = dy[bj];
+  }
+  for (let it = 0; it < 400; it++) {
+    let change = 0;
+    for (let i = 0; i < n; i++) {
+      if (fixed[i] || !adj[i].length) continue;
+      let sx = 0,
+        sy = 0;
+      for (const j of adj[i]) {
+        sx += dx[j];
+        sy += dy[j];
+      }
+      const nx = dx[i] + 1.7 * (sx / adj[i].length - dx[i]),
+        ny = dy[i] + 1.7 * (sy / adj[i].length - dy[i]);
+      change = Math.max(change, Math.abs(nx - dx[i]) + Math.abs(ny - dy[i]));
+      dx[i] = nx;
+      dy[i] = ny;
+    }
+    if (change < 1e-4) break;
+  }
+  // any point: barycentric in its triangle
+  const at = (p: Vec): Vec => {
+    // the triangle the point is in (or nearest to being in: outline points can sit a hair outside the mesh)
+    let best = -Infinity,
+      res = { x: 0, y: 0 };
+    for (let k = 0; k < g.tri.length; k += 3) {
+      const a = g.pts[g.tri[k]],
+        b = g.pts[g.tri[k + 1]],
+        c = g.pts[g.tri[k + 2]];
+      const den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+      if (Math.abs(den) < 1e-12) continue;
+      const u = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / den;
+      const v = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / den;
+      const w = 1 - u - v;
+      const m = Math.min(u, v, w);
+      if (m > best) {
+        best = m;
+        const [i, j, l] = [g.tri[k], g.tri[k + 1], g.tri[k + 2]];
+        // clamp to the triangle so a point just outside does not extrapolate
+        const uc = Math.max(0, u),
+          vc = Math.max(0, v),
+          wc = Math.max(0, w),
+          sm = uc + vc + wc || 1;
+        res = { x: (uc * dx[i] + vc * dx[j] + wc * dx[l]) / sm, y: (uc * dy[i] + vc * dy[j] + wc * dy[l]) / sm };
+        if (m >= 0) return res;
+      }
+    }
+    return res;
+  };
+  const index = new Map(g.pts.map((q, i) => [`${q.x},${q.y}`, i]));
+  return (p) => {
+    const i = index.get(`${p.x},${p.y}`);
+    const b = i !== undefined ? B[i] : base(p);
+    const d = i !== undefined ? { x: dx[i], y: dy[i] } : at(p);
+    return { x: b.x + d.x, y: b.y + d.y };
   };
 }

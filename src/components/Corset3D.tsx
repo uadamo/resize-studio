@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { gapAt, type SolveResult } from '../engine/solve';
 import { assemble, type Mesh3, type V3 } from '../engine/assemble3d';
 import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
+import { formatSize } from '../engine/sizing';
 
 interface Props {
   project: Project;
@@ -55,6 +56,7 @@ export default function Corset3D({ project, result, error }: Props) {
       return null;
     }
   }, [result, depth, gap]);
+  const size = result?.cup ? (result.cup.targetSize ?? result.cup.originalSize) : undefined;
 
   // set up three.js once
   useEffect(() => {
@@ -228,7 +230,7 @@ export default function Corset3D({ project, result, error }: Props) {
       {asm && (
         <div className="view3d-info">
           <span>
-            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces along the cup line, joined along their common lines, and the upper piece hung from the line it shares with them (e.g. the middle seam). If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
+            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast sits on the cup line and holds the average measured volume for the bra size, in a natural teardrop shape (full below the nipple, sloping above it). The cup pieces are laid over it: the pieces whose rim is their main edge along the cup line, the others hung from the line they share with those (e.g. an upper piece above the middle seam), and all joined along their common lines. If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
           </span>
           {asm.girth.length > 0 && (
             <span className="view3d-girth">
@@ -244,7 +246,12 @@ export default function Corset3D({ project, result, error }: Props) {
                     {l}
                   </span>
                 ))}
-              {asm.cup && <span>Breast projection {asm.cup.height.toFixed(1)} cm{asm.cup.full ? ' · the cup pieces cover the whole modelled breast' : ''}</span>}
+              {asm.cup && (
+                <span>
+                  Breast{size ? ` for ${formatSize(size, 'EU')} (${formatSize(size, 'UK')} UK)` : ''}: about {Math.round(asm.cup.volume / 10) * 10} ml, projecting {asm.cup.height.toFixed(1)} cm
+                  {asm.cup.full ? ' · the cup pieces cover the whole modelled breast' : ''}
+                </span>
+              )}
             </span>
           )}
         </div>

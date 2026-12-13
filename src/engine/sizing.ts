@@ -101,3 +101,34 @@ export function cupScale(orig: CupSize, target: CupSize) {
     m1,
   };
 }
+
+/*
+ * Breast volume for the 3D view (one breast, ml), from published measurements:
+ *   - Lund University study of bra and cup size vs measured volume: median volume per breast
+ *     ≈ 225 ml for an A cup, 425 ml for B, 700 ml for C and 950 ml for D or larger, with wide ranges in each cup;
+ *   - 3D-scan normative data (via Wikipedia, "Breast measurement"): median ≈ 515 ml, interquartile range 310–850 ml;
+ *   - fitted-bra studies agree that volume grows with both band and cup.
+ * The study's sizes are taken as band 75 (34), and one band step counts as one cup step (the sister-size rule), so
+ * the table is indexed by the sister index. Past the data, each step adds ~230 ml; below it, each step takes ~40 %.
+ */
+const VOLUME_BY_SISTER: [number, number][] = [
+  [0, 30],
+  [1, 50],
+  [2, 85],
+  [3, 140],
+  [4, 225],
+  [5, 425],
+  [6, 700],
+  [7, 950],
+];
+export function breastVolume(s: CupSize): number {
+  const si = sisterIndex(s);
+  const T = VOLUME_BY_SISTER;
+  if (si <= T[0][0]) return T[0][1];
+  const last = T[T.length - 1];
+  if (si >= last[0]) return last[1] + 230 * (si - last[0]);
+  const k = T.findIndex(([x]) => x > si);
+  const [x0, y0] = T[k - 1],
+    [x1, y1] = T[k];
+  return y0 + ((y1 - y0) * (si - x0)) / (x1 - x0);
+}
