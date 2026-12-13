@@ -87,3 +87,16 @@ describe('cup assembly', () => {
     for (const c of a.cupPieces) for (let k = 0; k < c.mesh.positions.length; k++) expect(Number.isFinite(c.mesh.positions[k])).toBe(true);
   });
 });
+
+describe('cup pieces hung from each other', () => {
+  // the upper piece's rim is short, so it is hung from the middle seam; the inner piece's rim is short too, so it is
+  // hung back from the upper piece: placements must not call each other forever
+  const cups = threePieceCup();
+  cups[0] = { ...cups[0], rim: shortRange(cups[0].outline, 'i1', 'i2') };
+  it('assembles without recursing forever', () => {
+    const r = solve({ ...demoProject(), cupPieces: cups });
+    const asm = assemble(r, { depthRatio: 0.78, gap: 0 });
+    expect(asm.cupPieces.length).toBe(3);
+    for (const c of asm.cupPieces) for (const v of c.mesh.positions) expect(Number.isFinite(v)).toBe(true);
+  });
+});

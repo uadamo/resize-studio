@@ -407,7 +407,16 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   const cr = r.cup;
   const projection = cr ? (cr.scale?.m1.projection ?? breastModel(cr.originalSize).projection) : undefined;
   const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
-  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, dm.up, cell) : { pieces: [] as CupPiece3[], lines: [] as { label: string; pts: V3[] }[], info: undefined };
+  type Placed = { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo };
+  let placed: Placed = { pieces: [], lines: [] };
+  if (dm)
+    try {
+      placed = placeCupPieces(r, rimSH, dm.surf, dm.up, cell);
+    } catch (e) {
+      // keep the corset visible if the cup cannot be put together
+      console.error(e);
+      placed = { pieces: [], lines: [], info: { rimOrder: [], lines: [], notes: ['The cup pieces could not be put together in 3D, so only the corset is shown.'] } };
+    }
   const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
@@ -823,32 +832,52 @@ function placeCupPieces(r: SolveResult, rimSH: Vec[], surf: Surf, up: Vec, cell:
     }
     return { e: sd[0], f: 0, p: sd[0].pl[0] };
   };
-  // pieces without a rim, or with a much longer line than rim: hang from that line
-  for (let round = 0; round < 3; round++)
+  // Pieces without a rim, or with a line much longer than their rim, hang from that line instead, once, and only from
+  // pieces that are already placed well (hung from a good rim or from such pieces), so no piece leans on a badly
+  // placed one and no two pieces lean on each other.
+  const longestLine = cups.map(() => 0);
+  for (const L of sides) for (const sd of L.s) for (const e of sd) longestLine[e.pi] = Math.max(longestLine[e.pi], e.len);
+  const good = cups.map((_, pi) => !!base[pi] && !(longestLine[pi] > 1.5 * hungBy[pi]));
+  for (let guard = 0; guard < cups.length + 1 && good.some((g) => !g); guard++) {
+    let progress = false;
     for (const L of sides)
       for (const si of [0, 1] as const) {
         const other = L.s[1 - si];
-        if (other.some((e) => !base[e.pi]) || other.some((e) => L.s[si].some((x) => x.pi === e.pi))) continue;
+        if (other.some((e) => !good[e.pi]) || other.some((e) => L.s[si].some((x) => x.pi === e.pi))) continue;
         const tot = L.s[si].reduce((t, e) => t + e.len, 0) || 1;
         let off = 0;
         for (const e of L.s[si]) {
           const o0 = off;
           off += e.len;
-          if (base[e.pi] && !(e.len > 1.5 * hungBy[e.pi])) continue;
-          const away = other.map((x) => base[x.pi](centroid(cups[x.pi])));
+          if (good[e.pi]) continue;
+          // fixed now: later changes to base[] must not reach back into this placement
+          const snap = base.slice();
+          const away = other.map((x) => snap[x.pi](centroid(cups[x.pi])));
           const awayC = { x: away.reduce((t, q) => t + q.x, 0) / away.length, y: away.reduce((t, q) => t + q.y, 0) / away.length };
           base[e.pi] = hanger(
             e.pl,
             (f) => {
               const q = locate(other, (o0 + f * e.len) / tot);
-              return base[q.e.pi](q.p);
+              return snap[q.e.pi](q.p);
             },
             surf,
             { centroid: centroid(cups[e.pi]), away: awayC },
           );
           hungBy[e.pi] = e.len;
+          good[e.pi] = true;
+          progress = true;
         }
       }
+    if (!progress) {
+      // nothing could be hung from a well-placed piece: accept the best-hung remaining piece as it is and go on
+      let pick = -1;
+      cups.forEach((_, pi) => {
+        if (!good[pi] && base[pi] && (pick < 0 || hungBy[pi] / longestLine[pi] > hungBy[pick] / longestLine[pick])) pick = pi;
+      });
+      if (pick < 0) break;
+      good[pick] = true;
+    }
+  }
 
   // 2. close the lines: group the points that end up in one place
   const parent = new Map<string, string>();
