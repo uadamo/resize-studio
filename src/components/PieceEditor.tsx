@@ -30,7 +30,7 @@ import { importSvg } from '../io/svgImport';
 import { defaultLines } from '../model/defaults';
 
 type Kind = 'corset' | 'cup';
-type Tool = 'select' | 'pen' | 'image' | 'calibrate' | 'measure' | 'hand';
+type Tool = 'select' | 'pen' | 'image' | 'align' | 'calibrate' | 'measure' | 'hand';
 
 interface Props {
   project: Project;
@@ -57,6 +57,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
   const fileSvg = useRef<HTMLInputElement>(null);
   const [svgTarget, setSvgTarget] = useState<'replace' | 'new'>('new');
   const [dpi, setDpi] = useState(300);
+  const [alignScale, setAlignScale] = useState(false);
 
   useEffect(() => {
     if (!list.find((p) => p.id === selPiece)) setSelPiece(list[0]?.id ?? null);
@@ -168,6 +169,33 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
     const el = target.closest('[data-k]') as HTMLElement | SVGElement | null;
     const k = el?.getAttribute('data-k');
     const id = el?.getAttribute('data-id') ?? '';
+    if (tool === 'align') {
+      if (!piece.image) return false;
+      // odd clicks (2nd, 4th) are targets on the outline: snap to a point if one was clicked
+      let q = p;
+      if (calib.length % 2 === 1 && k === 'anchor') {
+        const a = piece.outline.find((x) => x.id === id);
+        if (a) q = { x: a.x, y: a.y };
+      }
+      const pts = [...calib, q];
+      if (pts.length < 4) {
+        setCalib(pts);
+        return false;
+      }
+      setCalib([]);
+      const [a1, b1, a2, b2] = pts;
+      const da = sub(a2, a1),
+        db = sub(b2, b1);
+      if (len(da) < 1e-6) return false;
+      const ang = Math.atan2(db.y, db.x) - Math.atan2(da.y, da.x);
+      const k2 = alignScale ? len(db) / len(da) : 1;
+      const c = k2 * Math.cos(ang),
+        sn = k2 * Math.sin(ang);
+      // map a1 → b1 exactly (and a2 → b2 in direction, and in distance if scaling is allowed)
+      const M: [number, number, number, number, number, number] = [c, sn, -sn, c, b1.x - (c * a1.x - sn * a1.y), b1.y - (sn * a1.x + c * a1.y)];
+      commit((pc) => (pc.image ? { ...pc, image: { ...pc.image, m: compose(M, pc.image.m) } } : pc));
+      return false;
+    }
     if (tool === 'calibrate') {
       const pts = [...calib, p];
       if (pts.length < 2) {
@@ -188,7 +216,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
       });
       return false;
     }
-    if (tool === 'image') {
+    if (tool === 'image' || (tool === 'select' && e.shiftKey && piece.image && !k)) {
       if (!piece.image) return false;
       pushHistory();
       drag.current = { k: 'image', start: p, m: [...piece.image.m] };
@@ -307,7 +335,18 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
       img.src = src;
     });
     const k = 2.54 / dpi;
-    commit((pc) => ({ ...pc, image: { src, w: img.naturalWidth, h: img.naturalHeight, m: [k, 0, 0, k, 0, 0], opacity: 0.6 } }));
+    commit((pc) => {
+      // centre the scan on an existing outline so it is easy to fit
+      let e = 0,
+        f = 0;
+      if (pc.outline.length >= 2) {
+        const b = bbox(pc.outline);
+        e = (b.minX + b.maxX) / 2 - (img.naturalWidth * k) / 2;
+        f = (b.minY + b.maxY) / 2 - (img.naturalHeight * k) / 2;
+      }
+      return { ...pc, image: { src, w: img.naturalWidth, h: img.naturalHeight, m: [k, 0, 0, k, e, f], opacity: 0.6 } };
+    });
+    setTool('image');
   };
   const onSvg = async (f: File) => {
     const text = await f.text();
@@ -356,6 +395,22 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
       if (Math.abs(deg) === 90) return { ...t, corners: undefined, lines: defaultLines(t.outline, project.m.upperHipOffset) };
       return t;
     });
+  };
+
+  /** Transform the scan only (the outline stays where it is). */
+  const scanOp = (op: { dx?: number; dy?: number; rot?: number; scale?: number; flip?: boolean; centre?: boolean }) => {
+    if (!piece?.image) return;
+    const im = piece.image;
+    const ctr = { x: im.m[0] * (im.w / 2) + im.m[2] * (im.h / 2) + im.m[4], y: im.m[1] * (im.w / 2) + im.m[3] * (im.h / 2) + im.m[5] };
+    let M: [number, number, number, number, number, number] = [1, 0, 0, 1, op.dx ?? 0, op.dy ?? 0];
+    if (op.rot) M = rotationAbout(op.rot, ctr);
+    if (op.scale) M = scaleAbout(op.scale, ctr);
+    if (op.flip) M = flipXAbout(ctr.x);
+    if (op.centre && piece.outline.length >= 2) {
+      const b = bbox(piece.outline);
+      M = [1, 0, 0, 1, (b.minX + b.maxX) / 2 - ctr.x, (b.minY + b.maxY) / 2 - ctr.y];
+    }
+    commit((pc) => (pc.image ? { ...pc, image: { ...pc.image, m: compose(M, pc.image.m) } } : pc));
   };
 
   const setRange = (field: 'cupLine' | 'rim', end: 'from' | 'to') => {
@@ -452,6 +507,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               ['select', 'Select / move (V)'],
               ['pen', 'Pen: add points (P)'],
               ['image', 'Move scan'],
+              ['align', 'Align scan'],
               ['calibrate', 'Calibrate scale'],
               ['measure', 'Measure (M)'],
               ['hand', 'Pan (H / space)'],
@@ -462,6 +518,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
             </button>
           ))}
           <span className="sep" />
+          <span className="muted" title="These rotate/mirror the whole piece: outline, lines and scan together">Whole piece:</span>
           <button onClick={() => transform('rot-90')} title="Rotate piece 90° left">⟲ 90°</button>
           <button onClick={() => transform('rot90')} title="Rotate piece 90° right">⟳ 90°</button>
           <button onClick={() => transform('rot-1')} title="Rotate 0.5° left">⟲ ½°</button>
@@ -477,7 +534,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
             onMove={onMove}
             onUp={onUp}
             measure={tool === 'measure'}
-            cursor={tool === 'hand' ? 'grab' : tool === 'pen' || tool === 'calibrate' ? 'crosshair' : tool === 'image' ? 'move' : 'default'}
+            cursor={tool === 'hand' ? 'grab' : tool === 'pen' || tool === 'calibrate' || tool === 'align' ? 'crosshair' : tool === 'image' ? 'move' : 'default'}
           >
             {(view) => {
               const r = 4.5 / view.s;
@@ -599,7 +656,17 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     );
                   })}
                   {calib.map((c, i) => (
-                    <circle key={i} cx={c.x} cy={c.y} r={r} fill="#f59e0b" />
+                    <g key={i}>
+                      <circle cx={c.x} cy={c.y} r={r} fill={tool === 'align' && i % 2 === 1 ? '#2563eb' : '#f59e0b'} />
+                      {tool === 'align' && (
+                        <text x={c.x + 6 / view.s} y={c.y - 6 / view.s} fontSize={11 / view.s} fill={i % 2 ? '#2563eb' : '#b45309'}>
+                          {i % 2 ? `target ${(i + 1) / 2}` : `scan ${i / 2 + 1}`}
+                        </text>
+                      )}
+                      {tool === 'align' && i % 2 === 1 && (
+                        <line x1={calib[i - 1].x} y1={calib[i - 1].y} x2={c.x} y2={c.y} stroke="#2563eb" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+                      )}
+                    </g>
                   ))}
                 </g>
               );
@@ -647,8 +714,44 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                   onChange={(e) => updatePiece((p) => (p.image ? { ...p, image: { ...p.image, opacity: +e.target.value } } : p))}
                 />
               </label>
+              <p className="muted">
+                Fit the scan to the outline: drag it with <b>Move scan</b> (or Shift-drag), adjust it with the buttons below,
+                or use <b>Align scan</b>.
+              </p>
+              <div className="row wrap">
+                <span className="muted">Move</span>
+                <button title="Left 1 mm" onClick={() => scanOp({ dx: -0.1 })}>←</button>
+                <button title="Right 1 mm" onClick={() => scanOp({ dx: 0.1 })}>→</button>
+                <button title="Up 1 mm" onClick={() => scanOp({ dy: -0.1 })}>↑</button>
+                <button title="Down 1 mm" onClick={() => scanOp({ dy: 0.1 })}>↓</button>
+                <button title="Centre the scan on the outline" onClick={() => scanOp({ centre: true })} disabled={piece.outline.length < 2}>
+                  Centre
+                </button>
+              </div>
+              <div className="row wrap">
+                <span className="muted">Rotate</span>
+                <button onClick={() => scanOp({ rot: -90 })}>⟲ 90°</button>
+                <button onClick={() => scanOp({ rot: -0.25 })}>⟲ ¼°</button>
+                <button onClick={() => scanOp({ rot: 0.25 })}>⟳ ¼°</button>
+                <button onClick={() => scanOp({ rot: 90 })}>⟳ 90°</button>
+                <button onClick={() => scanOp({ flip: true })}>⇋</button>
+              </div>
+              <div className="row wrap">
+                <span className="muted">Scale</span>
+                <button onClick={() => scanOp({ scale: 1 / 1.01 })}>−1%</button>
+                <button onClick={() => scanOp({ scale: 1 / 1.001 })}>−0.1%</button>
+                <button onClick={() => scanOp({ scale: 1.001 })}>+0.1%</button>
+                <button onClick={() => scanOp({ scale: 1.01 })}>+1%</button>
+                <span className="muted">{((Math.hypot(piece.image.m[0], piece.image.m[1]) * dpi) / 2.54 * 100).toFixed(1)}% of {dpi} DPI</span>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={alignScale} onChange={(e) => setAlignScale(e.target.checked)} /> Align scan may also rescale the scan
+              </label>
               <div className="row">
-                <button onClick={() => setTool('calibrate')}>Calibrate (2 clicks)</button>
+                <button onClick={() => (setTool('align'), setCalib([]))}>Align scan (4 clicks)</button>
+                <button onClick={() => (setTool('calibrate'), setCalib([]))}>Calibrate (2 clicks)</button>
+              </div>
+              <div className="row">
                 <button onClick={() => commit((p) => ({ ...p, image: undefined }))}>Remove scan</button>
               </div>
             </>
@@ -862,7 +965,14 @@ function toolHelp(t: Tool, n: number) {
     case 'pen':
       return 'Click to add a corner point after the selected point; click-drag to add a smooth point with handles. Click on the outline to insert a point. Alt-click a point toggles smooth.';
     case 'image':
-      return 'Drag to move the scan underneath the outline.';
+      return 'Drag to move the scan underneath the outline (Shift-drag also works with the select tool). Rotate and scale the scan with the buttons on the right.';
+    case 'align':
+      return [
+        'Align scan: click a point on the SCAN (e.g. a corner of the printed piece).',
+        'Now click where that point belongs on the OUTLINE (clicking a point snaps to it).',
+        'Click a second point on the SCAN, far from the first.',
+        'Click where it belongs on the OUTLINE. The scan is then moved and rotated (and scaled, if allowed) to fit.',
+      ][n];
     case 'calibrate':
       return n === 0 ? 'Click the first of two points with a known distance (e.g. ruler marks on the scan).' : 'Click the second point.';
     case 'measure':
