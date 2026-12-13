@@ -26,7 +26,7 @@ Projects are saved automatically in the browser (IndexedDB). You can also save t
   - root (wire) width increases about 0.6 cm per sister-size step
   - projection is solved from the bust difference.
 
-  The cup pattern is scaled along the rim and toward the apex by the model's ratios. Its rim is then fitted exactly to the cup bed. By default the cup size sets the rim length, and the corset's cup line is deepened or flattened to match, with its end points fixed so the seams are unaffected.
+  The cup pattern is scaled along the rim and toward the apex by the model's ratios. Its rim is then fitted exactly to the corset's cup line, whose depth is set by waist → underbust (its two outer ends stay fixed). The cup scaled by bra size alone can be shown as an overlay for comparison.
 
 ## Development
 

@@ -38,6 +38,8 @@ export interface CupPieceResult {
   piece: Piece;
   orig: Anchor[];
   out: Anchor[];
+  /** the cup piece scaled by bra size alone (for comparison); same origin as `out` */
+  trueSize?: Anchor[];
 }
 
 export interface LineReport {
@@ -82,6 +84,8 @@ export interface CupReport {
   bedDepthFactor: number;
   cupSx: number;
   cupSy: number;
+  /** rim length of the cup scaled by bra size alone */
+  rimTrueSize?: number;
   cupSeams: { label: string; lengths: { piece: string; orig: number; now: number }[] }[];
   apexSpanPattern?: number;
 }
@@ -532,26 +536,11 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
       `Original cup rim (${rimOriginal.toFixed(1)} cm) and cup bed (${bedOriginal.toFixed(1)} cm) differ by ${Math.abs(rimOriginal - bedOriginal).toFixed(1)} cm — check the marked ranges on the original pattern.`,
     );
 
-  let targetLength = bedBefore;
-  if (m.cupMode === 'cupDrives' && cupSrc.length && rimOriginal > 0)
-    targetLength = (rimOriginal > 0 ? rimOriginal : bedOriginal) * (scale ? scale.rim : 1);
-  if (!cupSrc.length || rimOriginal <= 0) targetLength = bedBefore;
-
-  // reshape the cup bed so its length equals the target
-  let depth = 1;
-  let corsetOut = corset;
-  if (bedPieces.length && Math.abs(targetLength - bedBefore) > 1e-4) {
-    const bedIds = new Set(bedPieces.map((b) => b.piece.id));
-    const apply = (c: number) =>
-      corset.map((pr) => (pr.cupLine && bedIds.has(pr.piece.id) ? { ...pr, out: scaleRangeDepth(pr.out, pr.cupLine, c) } : pr));
-    const total = (c: number) => apply(c).reduce((s, pr) => s + (pr.cupLine && bedIds.has(pr.piece.id) ? rangeLength(pr.out, pr.cupLine) : 0), 0);
-    const res = bisect((c) => total(c) - targetLength, 0, 4);
-    depth = res.x;
-    if (!res.ok) warnings.push('The cup bed could not be reshaped to exactly match the cup rim; the closest possible shape is used.');
-    else if (depth > 1.6 || depth < 0.6)
-      warnings.push(`The cup bed curve had to be deepened/flattened strongly (×${depth.toFixed(2)}); consider adjusting the cup line by hand.`);
-    corsetOut = apply(depth).map((pr) => ({ ...pr, seams: seamsOf(pr.out, pr.corners) }));
-  }
+  // The cup line on the corset is never reshaped to fit the cup: its depth is set by waist → underbust (see
+  // moveCupHeights). The cup always follows it: its rim is scaled to the cup line's length.
+  const targetLength = bedBefore;
+  const depth = 1;
+  const corsetOut = corset;
   const bedFinal = corsetOut.reduce((s, pr) => s + (pr.cupLine && bedPieces.some((b) => b.piece.id === pr.piece.id) ? rangeLength(pr.out, pr.cupLine) : 0), 0);
 
   // scale cup pieces
@@ -571,8 +560,18 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
       sx = scale ? scale.rim : 1;
       warnings.push('Mark the rim on the cup pieces so the cup can be matched to the cup bed.');
     }
-    cupPieces = cupSrc.map((p) => ({ piece: p, orig: p.outline, out: scaleCupPiece(p.outline, sx, sy) }));
+    cupPieces = cupSrc.map((p) => ({
+      piece: p,
+      orig: p.outline,
+      out: scaleCupPiece(p.outline, sx, sy),
+      trueSize: scale ? scaleCupPiece(p.outline, scale.rim, scale.depth) : undefined,
+    }));
   }
+  const rimTrueSize = scale && rimOriginal > 0 ? cupPieces.reduce((s, c) => s + rimLength(c.trueSize!, c.piece), 0) : undefined;
+  if (rimTrueSize != null && bedPieces.length && Math.abs(rimTrueSize - bedFinal) > 1)
+    warnings.push(
+      `The cup line is ${bedFinal.toFixed(1)} cm long but a true-size cup rim for this bra size would be ${rimTrueSize.toFixed(1)} cm (${(bedFinal - rimTrueSize > 0 ? '+' : '') + (bedFinal - rimTrueSize).toFixed(1)} cm). The cup is fitted to the cup line; turn on the true-size overlay to compare.`,
+    );
   const rimFinal = cupPieces.reduce((s, c) => s + rimLength(c.out, c.piece), 0);
 
   // cup seam pairs
@@ -629,6 +628,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     cupSx: sx,
     cupSy: sy,
     cupSeams,
+    rimTrueSize,
     apexSpanPattern,
   };
   return { cupResult, cupPieces, corsetOut };

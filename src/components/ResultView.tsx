@@ -58,7 +58,7 @@ export function ResultView({ project, result, error, onUndo, onResetCurves }: Pr
           <button onClick={() => download(`${project.name.replace(/[^\w-]+/g, '_')}.svg`, exportSvgString(r, sa), 'image/svg+xml')}>SVG</button>
         </div>
         <div className="tool-help">Drag with the left mouse button to measure. Scroll to zoom; right-drag to pan. Original (grey, dashed) and new pieces are aligned on the waist line.</div>
-        <PatternPreview result={r} showOrig={showOrig} showLines={showLines} showSa={showSa} sa={sa} />
+        <PatternPreview result={r} showOrig={showOrig} showLines={showLines} showSa={showSa} sa={sa} showTrueCup={!!project.m.showTrueCup} />
       </section>
       <aside className="report">
         {r.warnings.length > 0 && (
@@ -142,10 +142,15 @@ export function ResultView({ project, result, error, onUndo, onResetCurves }: Pr
                     ×{r.cup.cupSx.toFixed(3)} × {r.cup.cupSy.toFixed(3)}
                   </td>
                 </tr>
-                <tr>
-                  <td>Cup bed depth factor</td>
-                  <td>×{r.cup.bedDepthFactor.toFixed(3)}</td>
-                </tr>
+                {r.cup.rimTrueSize != null && (
+                  <tr>
+                    <td>True-size cup rim (bra size alone)</td>
+                    <td>
+                      {r.cup.rimTrueSize.toFixed(2)} ({(r.cup.bedFinal - r.cup.rimTrueSize >= 0 ? '+' : '') + (r.cup.bedFinal - r.cup.rimTrueSize).toFixed(2)} cm on the
+                      cup line)
+                    </td>
+                  </tr>
+                )}
                 {r.cup.apexSpanPattern != null && (
                   <tr>
                     <td>Cup centres apart (pattern ≈)</td>

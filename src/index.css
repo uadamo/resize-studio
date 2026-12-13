@@ -619,3 +619,7 @@ details summary {
 .seam-row.locked { border-color: #16a34a; background: #f0fdf4; }
 .seam-row .lock { color: #15803d; font-size: 12px; }
 .seam-row button { font-size: 12px; }
+
+.true-cup-outline { fill: none; stroke: #2563eb; stroke-width: 1.2; stroke-dasharray: 5 3; pointer-events: none; }
+.true-cup-rim { fill: none; stroke: #2563eb; stroke-width: 3; opacity: 0.55; pointer-events: none; }
+.legend-true { color: #2563eb; }

@@ -15,6 +15,8 @@ interface Props {
   showLines?: boolean;
   showSa?: boolean;
   sa?: number;
+  /** draw the cup scaled by bra size alone over the fitted cup */
+  showTrueCup?: boolean;
   /** enable hand-shaping of the resized curves between fixed points */
   editCurves?: boolean;
   onEditStart?: () => void;
@@ -24,7 +26,7 @@ interface Props {
 type Sel = { pieceId: string; key: string } | null;
 
 /** Canvas showing the resized pieces (solid) over the original ones (grey, dashed). */
-export function PatternPreview({ result, showOrig = true, showLines = true, showSa = false, sa = 0, editCurves = false, onEditStart, onEdits }: Props) {
+export function PatternPreview({ result, showOrig = true, showLines = true, showSa = false, sa = 0, showTrueCup = false, editCurves = false, onEditStart, onEdits }: Props) {
   const [sel, setSel] = useState<Sel>(null);
   const drag = useRef<{ pieceId: string; key: string; end: 'a' | 'b' } | null>(null);
   // piece positions are frozen while dragging so the layout does not shift under the mouse
@@ -221,6 +223,14 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                       <path key={i} d={openPathD(c.out, forwardIds(c.out, range.from, range.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                     ))}
                     {result.eyelets?.pieceId === c.piece.id && <Eyelets e={result.eyelets} />}
+                    {showTrueCup && 'trueSize' in c && c.trueSize && (
+                      <g className="true-cup">
+                        <path d={pathD(c.trueSize)} className="true-cup-outline" vectorEffect="non-scaling-stroke" />
+                        {rimRanges(c.piece).map((rr, i) => (
+                          <path key={i} d={openPathD(c.trueSize!, forwardIds(c.trueSize!, rr.from, rr.to))} className="true-cup-rim" vectorEffect="non-scaling-stroke" />
+                        ))}
+                      </g>
+                    )}
                     <text x={(bbox(c.out).minX + bbox(c.out).maxX) / 2} y={bbox(c.out).minY - 8 / view.s} fontSize={12 / view.s} textAnchor="middle" className="piece-label">
                       {c.piece.name}
                     </text>

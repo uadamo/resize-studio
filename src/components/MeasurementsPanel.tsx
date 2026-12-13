@@ -256,18 +256,22 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
           </label>
         </div>
         {size && <CupModelTable orig={m.cupOriginal} target={size.size} />}
-        <div className="row">
-          <label className="check">
-            <input type="radio" checked={m.cupMode === 'cupDrives'} onChange={() => setM({ cupMode: 'cupDrives' })} /> Cup size sets the rim
-            length; the corset's cup line is reshaped to match
-          </label>
-        </div>
-        <div className="row">
-          <label className="check">
-            <input type="radio" checked={m.cupMode === 'corsetDrives'} onChange={() => setM({ cupMode: 'corsetDrives' })} /> The resized corset's cup
-            line sets the rim length; the cup follows it
-          </label>
-        </div>
+        <p className="muted">
+          The cup always fits the corset: its rim is scaled to the length of the cup line, whose depth is set by waist →
+          underbust. Toward the apex the cup is scaled by bra size.
+        </p>
+        <label className="check">
+          <input type="checkbox" checked={!!m.showTrueCup} onChange={(e) => setM({ showTrueCup: e.target.checked })} /> Show the{' '}
+          <span className="legend-true">true-size cup</span> (scaled by bra size alone) as a blue dashed overlay on the cup pieces
+        </label>
+        {result?.cup?.rimTrueSize != null && (
+          <div className="size-box">
+            Cup line (fitted rim) <b>{result.cup.bedFinal.toFixed(2)} cm</b> · true-size rim <b>{result.cup.rimTrueSize.toFixed(2)} cm</b> ·{' '}
+            <span className={Math.abs(result.cup.bedFinal - result.cup.rimTrueSize) > 1 ? 'bad' : 'ok'}>
+              difference {(result.cup.bedFinal - result.cup.rimTrueSize >= 0 ? '+' : '') + (result.cup.bedFinal - result.cup.rimTrueSize).toFixed(2)} cm
+            </span>
+          </div>
+        )}
       </section>
     </div>
     <aside className="live-preview">
@@ -281,6 +285,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
       {error ? <div style={{ padding: 12 }}><SolveError error={error} onUndo={onUndo} onResetCurves={onResetCurves} /></div> : result ? (
         <PatternPreview
           result={result}
+          showTrueCup={!!m.showTrueCup}
           editCurves={editCurves}
           onEditStart={pushHistory}
           onEdits={(pieceId, edits) =>

@@ -88,9 +88,7 @@ describe('vertical lengths', () => {
 
 describe('waist → underbust moves only the cup', () => {
   it('keeps piece heights above the waist; moves the cup line and the underbust line', () => {
-    const pd = demoProject();
-    // with 'corsetDrives' the cup line is not reshaped afterwards to fit the cup rim
-    const p = { ...pd, m: { ...pd.m, cupMode: 'corsetDrives' as const } };
+    const p = demoProject(); // the cup line is never reshaped to fit the cup, in either legacy cup mode
     const r0 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: null, ease: 0 } } } });
     const r1 = solve({ ...p, m: { ...p.m, vert: { ...p.m.vert, waistToUnderbust: { target: 10, ease: 0 } } } });
     const ub = (r: typeof r0) => r.verts.find((v) => v.key === 'waistToUnderbust')!;
@@ -143,5 +141,15 @@ describe('waist → underbust moves only the cup', () => {
     const low = (pts: typeof p0) => Math.max(...pts.map((q) => q.u));
     expect(low(p1) - low(p0)).toBeCloseTo(3, 2);
     for (const lr of r1.lines) expect(Math.abs(lr.achieved - lr.target)).toBeLessThan(0.02);
+  });
+});
+
+describe('cup follows the cup line', () => {
+  it('fits the cup rim to the cup line and reports the true-size rim for comparison', () => {
+    const r = solve(demoProject());
+    expect(Math.abs(r.cup!.rimFinal - r.cup!.bedFinal)).toBeLessThan(0.02);
+    expect(r.cup!.bedDepthFactor).toBe(1);
+    expect(r.cup!.rimTrueSize).toBeGreaterThan(0);
+    expect(r.cups.every((c) => c.trueSize && c.trueSize.length === c.out.length)).toBe(true);
   });
 });

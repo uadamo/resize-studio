@@ -116,7 +116,10 @@ export interface Measurements {
   neckToBust: number | null;
   upperHipOffset: number; // legacy, unused
   seamWeights: number[]; // per seam (between piece i and i+1), default 1
+  /** legacy, unused: the cup always follows the corset's cup line now */
   cupMode: 'cupDrives' | 'corsetDrives';
+  /** show the cup scaled by bra size alone as an overlay, to compare with the cup that fits the cup line */
+  showTrueCup?: boolean;
   cupOriginal: CupSize;
   sizeSystem: SizeSystem;
   smoothGradedStraights: boolean;

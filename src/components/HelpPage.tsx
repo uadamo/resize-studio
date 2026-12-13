@@ -60,8 +60,9 @@ export function HelpPage() {
             <b>Cup.</b> The bra size comes from full bust and underbust (EN 13402: band = underbust rounded to 5 cm; 2 cm bust difference
             per cup, A = 12–14 cm). The breast is modelled as a spherical cap: root (wire) width grows ~0.6 cm per sister size step, and
             the projection follows from the bust difference. The cup pattern is scaled along the rim and toward the apex by the
-            model's ratios. The rim is then fitted exactly to the cup bed (or the other way round), whatever the shape or the number of
-            cup pieces. The corset's cup line keeps its end points, so seams are not affected, and only its depth changes.
+            model's ratios. The corset's cup line is not reshaped to fit the cup: its depth comes from waist → underbust. Along the
+            rim, the cup is then fitted exactly to the cup line, whatever the shape or the number of cup pieces. Turn on the
+            true-size cup overlay to compare it with the cup scaled by bra size alone.
           </li>
         </ul>
       </section>
