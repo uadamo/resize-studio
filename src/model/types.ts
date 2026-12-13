@@ -67,6 +67,14 @@ export interface Piece {
   rim?: Range;
   /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
   cupSeams?: { label: string; range: Range }[];
+  /** corset pieces: hand-shaped curves of the resized outline, keyed "fromId>toId" (see engine/curveEdits) */
+  curveEdits?: Record<string, CurveEdit>;
+}
+
+/** Handles of one edited curve, in the chord frame (along, across) / chord length, so they follow resizing. */
+export interface CurveEdit {
+  a: [number, number]; // handle leaving the start point
+  b: [number, number]; // handle entering the end point
 }
 
 export interface MeasureInput {

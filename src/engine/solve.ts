@@ -16,6 +16,7 @@ import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, ty
 import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, seamsOf, type Seams } from './outline';
 import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
+import { applyCurveEdits } from './curveEdits';
 
 export interface PieceResult {
   piece: Piece;
@@ -235,11 +236,11 @@ export function solve(project: Project): SolveResult {
   let corset: PieceResult[] = preps.map((p, i) => ({
     piece: p.piece,
     orig: p.outline,
-    out: defs[i].outline,
+    out: applyCurveEdits(defs[i].outline, p.piece.curveEdits),
     origLines: p.lines,
     lines: defs[i].lines,
     seamsOrig: p.seams,
-    seams: seamsOf(defs[i].outline, p.corners),
+    seams: seamsOf(applyCurveEdits(defs[i].outline, p.piece.curveEdits), p.corners),
     corners: p.corners,
     cupLine: p.piece.cupLine,
   }));

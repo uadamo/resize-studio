@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { SolveResult } from '../engine/solve';
 import { PatternPreview } from './PatternPreview';
 import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LABEL, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
@@ -17,6 +17,18 @@ interface Props {
 
 export function MeasurementsPanel({ project, setProject, pushHistory, result, error }: Props) {
   const p = normalize(project);
+  const [editCurves, setEditCurves] = useState(false);
+  // functional updates so several edits in one event (e.g. "reset all") do not overwrite each other
+  const latest = useRef(project);
+  latest.current = project;
+  const setProjectRef = useRef((f: (p: Project) => Project) => {
+    latest.current = f(latest.current);
+    setProject(latest.current);
+  });
+  setProjectRef.current = (f) => {
+    latest.current = f(latest.current);
+    setProject(latest.current);
+  };
   const m = project.m;
   const setM = (patch: Partial<Project['m']>) => setProject({ ...project, m: { ...project.m, ...patch } });
 
@@ -262,9 +274,21 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
     <aside className="live-preview">
       <div className="toolbar">
         <b>Live preview</b>
+        <label className="check">
+          <input type="checkbox" checked={editCurves} onChange={(e) => setEditCurves(e.target.checked)} /> Edit curves
+        </label>
         {result && result.warnings.length > 0 && <span className="bad">{result.warnings.length} warning(s) — see Result tab</span>}
       </div>
-      {error ? <p className="error" style={{ padding: 12 }}>{error}</p> : result ? <PatternPreview result={result} /> : null}
+      {error ? <p className="error" style={{ padding: 12 }}>{error}</p> : result ? (
+        <PatternPreview
+          result={result}
+          editCurves={editCurves}
+          onEditStart={pushHistory}
+          onEdits={(pieceId, edits) =>
+            setProjectRef.current((pr) => ({ ...pr, pieces: pr.pieces.map((pc) => (pc.id === pieceId ? { ...pc, curveEdits: edits } : pc)) }))
+          }
+        />
+      ) : null}
     </aside>
     </div>
   );

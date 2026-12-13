@@ -566,3 +566,37 @@ details summary {
   border-color: #bfdbfe;
   font-size: 13px;
 }
+
+.curve-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  background: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.run-hit {
+  cursor: pointer;
+}
+.curve-sel {
+  fill: none;
+  stroke: #2563eb;
+  stroke-width: 4;
+  opacity: 0.6;
+  pointer-events: none;
+}
+.curve-edited {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-width: 4;
+  opacity: 0.45;
+  pointer-events: none;
+}
+.fixed-pt {
+  fill: #e5e7eb;
+  stroke: #6b7280;
+  stroke-width: 1;
+  pointer-events: none;
+}
