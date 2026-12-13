@@ -9,6 +9,7 @@ import { MeasurementsPanel } from './components/MeasurementsPanel';
 import { ResultView } from './components/ResultView';
 import { download } from './export/svg';
 import { HelpPage } from './components/HelpPage';
+import { ErrorBoundary } from './components/SolveError';
 
 type Tab = 'pattern' | 'cups' | 'measure' | 'result' | 'help';
 const KEY = 'resize-studio:project';
@@ -72,13 +73,30 @@ export default function App() {
   });
 
   const { result, error } = useMemo((): { result: SolveResult | null; error: string | null } => {
+    if (!project.pieces.some((p) => p.outline.length >= 3)) return { result: null, error: 'Add at least one corset piece with an outline.' };
     try {
-      if (!project.pieces.some((p) => p.outline.length >= 3)) return { result: null, error: 'Add at least one corset piece with an outline.' };
       return { result: solve(normalize(project)), error: null };
     } catch (e) {
-      return { result: null, error: (e as Error).message ?? String(e) };
+      const msg = (e as Error).message ?? String(e);
+      // if hand-made curve edits are involved, fall back to the pattern without them
+      if (project.pieces.some((p) => p.curveEdits && Object.keys(p.curveEdits).length)) {
+        try {
+          const r = solve(normalize({ ...project, pieces: project.pieces.map((p) => ({ ...p, curveEdits: undefined })) }));
+          r.warnings.unshift(`Curve edits could not be applied (${msg}); showing the pattern without them. Use "Reset all curves" to clear them.`);
+          return { result: r, error: null };
+        } catch {
+          /* fall through */
+        }
+      }
+      return { result: null, error: msg };
     }
   }, [project]);
+
+  const resetCurves = () => {
+    pushHistory();
+    setProjectState({ ...project, pieces: project.pieces.map((p) => ({ ...p, curveEdits: undefined })) });
+  };
+  const hasCurves = project.pieces.some((p) => p.curveEdits && Object.keys(p.curveEdits).length);
 
   const openFile = async (f: File) => {
     try {
@@ -144,11 +162,13 @@ export default function App() {
         </div>
       </header>
       <main>
+        <ErrorBoundary onUndo={doUndo} resetKey={project}>
         {tab === 'pattern' && <PieceEditor key="corset" kind="corset" project={project} setProject={setProject} pushHistory={pushHistory} />}
         {tab === 'cups' && <PieceEditor key="cup" kind="cup" project={project} setProject={setProject} pushHistory={pushHistory} />}
-        {tab === 'measure' && <MeasurementsPanel result={result} error={error} project={project} setProject={setProject} pushHistory={pushHistory} />}
-        {tab === 'result' && <ResultView project={project} result={result} error={error} />}
+        {tab === 'measure' && <MeasurementsPanel onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} result={result} error={error} project={project} setProject={setProject} pushHistory={pushHistory} />}
+        {tab === 'result' && <ResultView project={project} result={result} error={error} onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} />}
         {tab === 'help' && <HelpPage />}
+        </ErrorBoundary>
       </main>
     </div>
   );

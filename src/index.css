@@ -600,3 +600,11 @@ details summary {
   stroke-width: 1;
   pointer-events: none;
 }
+
+.error-card {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+.error-card h3 {
+  color: var(--bad);
+}

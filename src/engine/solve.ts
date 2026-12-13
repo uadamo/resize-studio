@@ -311,29 +311,35 @@ export function solve(project: Project): SolveResult {
         `Seam ${A.piece.name} / ${B.piece.name}: lengths differ by ${(diffNew * 10).toFixed(1)} mm after resizing (originally ${(diffOrig * 10).toFixed(1)} mm).`,
       );
   }
-  // angles created on straight seams at grading lines
-  for (const c of corset) {
+  // angles created on straight seams at grading lines (checked on the resized outline before any
+  // hand-made curve edits, which has exactly the same points as the original)
+  corset.forEach((c, ci) => {
+    const res = defs[ci].outline;
     for (const l of c.lines)
       for (const id of [l.idL, l.idR]) {
         if (!id) continue;
-        const i = indexOfId(c.out, id);
-        const a = c.out[i];
-        if (a.smooth) continue;
-        const nn = c.out.length;
-        const prev = c.out[(i - 1 + nn) % nn],
-          next = c.out[(i + 1) % nn];
-        const t1 = tangentC(cubicBetween(c.out, prev.id, a.id), 1);
-        const t2 = tangentC(cubicBetween(c.out, a.id, next.id), 0);
-        const o1 = tangentC(cubicBetween(c.orig, prev.id, a.id), 1);
-        const o2 = tangentC(cubicBetween(c.orig, a.id, next.id), 0);
-        const ang = (u: Vec, w: Vec) => (Math.acos(Math.max(-1, Math.min(1, dot(u, w)))) * 180) / Math.PI;
-        const added = ang(t1, t2) - ang(o1, o2);
-        if (added > 0.75)
-          warnings.push(
-            `${c.piece.name}: straight seam bends by ${added.toFixed(1)}° at the ${l.key} line (enable "smooth graded straight seams" to curve it instead).`,
-          );
+        const i = indexOfId(res, id);
+        if (i < 0 || res[i].smooth) continue;
+        const nn = res.length;
+        const prev = res[(i - 1 + nn) % nn],
+          next = res[(i + 1) % nn];
+        const a = res[i];
+        try {
+          const t1 = tangentC(cubicBetween(res, prev.id, a.id), 1);
+          const t2 = tangentC(cubicBetween(res, a.id, next.id), 0);
+          const o1 = tangentC(cubicBetween(c.orig, prev.id, a.id), 1);
+          const o2 = tangentC(cubicBetween(c.orig, a.id, next.id), 0);
+          const ang = (u: Vec, w: Vec) => (Math.acos(Math.max(-1, Math.min(1, dot(u, w)))) * 180) / Math.PI;
+          const added = ang(t1, t2) - ang(o1, o2);
+          if (added > 0.75)
+            warnings.push(
+              `${c.piece.name}: straight seam bends by ${added.toFixed(1)}° at the ${l.key} line (enable "smooth graded straight seams" to curve it instead).`,
+            );
+        } catch {
+          /* informational check only */
+        }
       }
-  }
+  });
   for (const lr of lines)
     if (Math.abs(lr.achieved - lr.target) > 0.05)
       warnings.push(`${lr.key}: achieved ${lr.achieved.toFixed(2)} cm vs target ${lr.target.toFixed(2)} cm.`);

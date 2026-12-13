@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { SolveResult } from '../engine/solve';
 import { PatternPreview } from './PatternPreview';
+import { SolveError } from './SolveError';
 import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LABEL, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
 import { normalize } from '../model/normalize';
 import { prepare } from '../engine/deform';
@@ -8,6 +9,8 @@ import { dist } from '../engine/geom';
 import { EU_BANDS, EU_CUPS, breastModel, formatSize, sizeFromBody, cupScale } from '../engine/sizing';
 
 interface Props {
+  onUndo?: () => void;
+  onResetCurves?: () => void;
   result: SolveResult | null;
   error: string | null;
   project: Project;
@@ -15,7 +18,7 @@ interface Props {
   pushHistory: () => void;
 }
 
-export function MeasurementsPanel({ project, setProject, pushHistory, result, error }: Props) {
+export function MeasurementsPanel({ project, setProject, pushHistory, result, error, onUndo, onResetCurves }: Props) {
   const p = normalize(project);
   const [editCurves, setEditCurves] = useState(false);
   // functional updates so several edits in one event (e.g. "reset all") do not overwrite each other
@@ -279,7 +282,7 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
         </label>
         {result && result.warnings.length > 0 && <span className="bad">{result.warnings.length} warning(s) — see Result tab</span>}
       </div>
-      {error ? <p className="error" style={{ padding: 12 }}>{error}</p> : result ? (
+      {error ? <div style={{ padding: 12 }}><SolveError error={error} onUndo={onUndo} onResetCurves={onResetCurves} /></div> : result ? (
         <PatternPreview
           result={result}
           editCurves={editCurves}

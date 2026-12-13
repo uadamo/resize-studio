@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { PatternPreview } from './PatternPreview';
+import { SolveError } from './SolveError';
 import type { SolveResult } from '../engine/solve';
 import { LINE_COLOR, LINE_LABEL, VERT_LABEL, type Project } from '../model/types';
 import { formatSize } from '../engine/sizing';
@@ -10,9 +11,11 @@ interface Props {
   project: Project;
   result: SolveResult | null;
   error: string | null;
+  onUndo?: () => void;
+  onResetCurves?: () => void;
 }
 
-export function ResultView({ project, result, error }: Props) {
+export function ResultView({ project, result, error, onUndo, onResetCurves }: Props) {
   const [showOrig, setShowOrig] = useState(true);
   const [showLines, setShowLines] = useState(true);
   const [sa, setSa] = useState(0.5);
@@ -22,10 +25,7 @@ export function ResultView({ project, result, error }: Props) {
   if (error)
     return (
       <div className="result-page">
-        <div className="card error">
-          <h3>Can't resize yet</h3>
-          <p>{error}</p>
-        </div>
+        <SolveError error={error} onUndo={onUndo} onResetCurves={onResetCurves} />
       </div>
     );
   if (!result) return <div className="result-page">Add pieces to see a result.</div>;
