@@ -27,6 +27,8 @@ import {
   splitSegment,
 } from '../engine/outline';
 import { add, dist, len, mul, norm, sub, type Vec } from '../engine/geom';
+import { compareSeam, isLocked, matchSeam, syncLockedSeams, unlockSeam } from '../model/seams';
+import type { SeamCompare } from '../engine/seamMatch';
 import { compose, flipXAbout, lineOffsetsOf, rotationAbout, scaleAbout, transformPiece, waistYOf, withDefaults } from '../model/normalize';
 import { importSvg } from '../io/svgImport';
 
@@ -73,8 +75,22 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
   const setList = (next: Piece[]) => setProject(kind === 'corset' ? { ...project, pieces: next } : { ...project, cupPieces: next });
   const updatePiece = (fn: (p: Piece) => Piece) => {
     if (!piece) return;
-    setList(list.map((p) => (p.id === piece.id ? fn(p) : p)));
+    let changedOutline = false;
+    const next = list.map((p) => {
+      if (p.id !== piece.id) return p;
+      const q = fn(p);
+      changedOutline = q.outline !== p.outline;
+      return q;
+    });
+    // a locked seam edge that was reshaped is copied, mirrored, onto the neighbouring piece
+    if (kind === 'corset' && changedOutline) setProject(syncLockedSeams({ ...project, pieces: next }, piece.id));
+    else setList(next);
   };
+  const [showPartner, setShowPartner] = useState(true);
+  const seamCmp = useMemo(() => {
+    if (kind !== 'corset' || pieceIndex < 0) return { left: null, right: null };
+    return { left: pieceIndex > 0 ? compareSeam(project, pieceIndex - 1) : null, right: compareSeam(project, pieceIndex) };
+  }, [project, pieceIndex, kind]);
   const commit = (fn: (p: Piece) => Piece) => {
     pushHistory();
     updatePiece(fn);
@@ -556,6 +572,12 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                       <path d={pathD(piece.outline)} className="hit" data-k="seg" strokeWidth={10 / view.s} />
                     </>
                   )}
+                  {kind === 'corset' && showPartner && (
+                    <g className="partner-edges">
+                      {seamCmp.left && <polyline points={seamCmp.left.aOnB.map((q) => `${q.x},${q.y}`).join(' ')} className="partner-edge" vectorEffect="non-scaling-stroke" />}
+                      {seamCmp.right && <polyline points={seamCmp.right.bOnA.map((q) => `${q.x},${q.y}`).join(' ')} className="partner-edge" vectorEffect="non-scaling-stroke" />}
+                    </g>
+                  )}
                   {kind === 'corset' && piece.cupLine && piece.outline.length > 2 && (
                     <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.cupLine.from, piece.cupLine.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                   )}
@@ -869,6 +891,64 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               ) : (
                 <p className="muted">None. Select a point, then "Start here" / "End here".</p>
               )}
+
+              <h4>Seams</h4>
+              <p className="muted">
+                Edges that are sewn together should be mirror images of each other, measured from the waist: then they are equally
+                long and the lines meet. The orange dashed line is the neighbouring piece's edge, mirrored onto this piece.
+                A <b>locked</b> seam stays mirrored: reshaping one edge reshapes the other, and both are resized together.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={showPartner} onChange={(e) => setShowPartner(e.target.checked)} /> Show neighbouring edges
+              </label>
+              {pieceIndex > 0 && (
+                <SeamRow
+                  name={`${list[pieceIndex - 1].name} / ${piece.name}`}
+                  thisSide="right"
+                  cmp={seamCmp.left}
+                  thisName={piece.name}
+                  otherName={list[pieceIndex - 1].name}
+                  locked={isLocked(project, pieceIndex - 1)}
+                  onMatch={(mode) => {
+                    pushHistory();
+                    setProject(matchSeam(project, pieceIndex - 1, mode));
+                  }}
+                  onUnlock={() => {
+                    pushHistory();
+                    setProject(unlockSeam(project, pieceIndex - 1));
+                  }}
+                />
+              )}
+              {pieceIndex < list.length - 1 && (
+                <SeamRow
+                  name={`${piece.name} / ${list[pieceIndex + 1].name}`}
+                  thisSide="left"
+                  cmp={seamCmp.right}
+                  thisName={piece.name}
+                  otherName={list[pieceIndex + 1].name}
+                  locked={isLocked(project, pieceIndex)}
+                  onMatch={(mode) => {
+                    pushHistory();
+                    setProject(matchSeam(project, pieceIndex, mode));
+                  }}
+                  onUnlock={() => {
+                    pushHistory();
+                    setProject(unlockSeam(project, pieceIndex));
+                  }}
+                />
+              )}
+              {list.length > 1 && (
+                <button
+                  onClick={() => {
+                    pushHistory();
+                    let p = project;
+                    for (let i = 0; i < p.pieces.length - 1; i++) if (!isLocked(p, i)) p = matchSeam(p, i, 'average');
+                    setProject(p);
+                  }}
+                >
+                  Match &amp; lock all unlocked seams (average shape)
+                </button>
+              )}
             </>
           )}
 
@@ -951,6 +1031,58 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
 /** Store a list of rim edges: the first is the main rim, the rest are extra rim parts. */
 function setRims(p: Piece, list: Range[]): Piece {
   return { ...p, rim: list[0], rimParts: list.length > 1 ? list.slice(1) : undefined };
+}
+
+/** One seam of the selected piece: lengths, shape difference and matching actions. In seam terms the piece on the
+ * left is "left" and the one on the right is "right"; `thisSide` says which of them the selected piece is. */
+function SeamRow({
+  name,
+  cmp,
+  thisSide,
+  thisName,
+  otherName,
+  locked,
+  onMatch,
+  onUnlock,
+}: {
+  name: string;
+  cmp: SeamCompare | null;
+  thisSide: 'left' | 'right';
+  thisName: string;
+  otherName: string;
+  locked: boolean;
+  onMatch: (mode: 'average' | 'left' | 'right') => void;
+  onUnlock: () => void;
+}) {
+  if (!cmp) return <p className="muted">{name}: set the corners of both pieces to compare this seam.</p>;
+  const lenThis = thisSide === 'left' ? cmp.lenA : cmp.lenB,
+    lenOther = thisSide === 'left' ? cmp.lenB : cmp.lenA;
+  const d = Math.abs(lenThis - lenOther) * 10;
+  const otherSide = thisSide === 'left' ? 'right' : 'left';
+  return (
+    <div className={`seam-row ${locked ? 'locked' : ''}`}>
+      <div>
+        <b>{name}</b> {locked ? <span className="lock">🔒 locked</span> : null}
+      </div>
+      <div className="muted">
+        {thisName} {lenThis.toFixed(2)} cm · {otherName} {lenOther.toFixed(2)} cm ·{' '}
+        <span className={d > 1 ? 'bad' : 'ok'}>length differs by {d.toFixed(1)} mm</span> ·{' '}
+        <span className={cmp.maxDev > 0.1 ? 'bad' : 'ok'}>shape differs by up to {(cmp.maxDev * 10).toFixed(1)} mm</span>
+      </div>
+      <div className="row wrap">
+        <button onClick={() => onMatch('average')} title="Both edges get the average of their shapes (and so about the average length)">
+          {locked ? 'Re-match: average' : 'Match & lock: average'}
+        </button>
+        <button onClick={() => onMatch(thisSide)} title={`${otherName}'s edge becomes the mirror image of ${thisName}'s`}>
+          Use {thisName}'s shape
+        </button>
+        <button onClick={() => onMatch(otherSide)} title={`${thisName}'s edge becomes the mirror image of ${otherName}'s`}>
+          Use {otherName}'s shape
+        </button>
+        {locked && <button onClick={onUnlock}>Unlock</button>}
+      </div>
+    </div>
+  );
 }
 
 function RangeAdder({ selAnchor, onAdd }: { selAnchor: string | null; onAdd: (r: Range) => void }) {

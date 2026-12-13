@@ -613,3 +613,9 @@ details summary {
 .eyelet-rim { fill: #fde68a; stroke: #b45309; stroke-width: 1; }
 .eyelet-hole { fill: #fff; stroke: #b45309; stroke-width: 1; }
 .eyelet-summary { margin-top: 8px; }
+
+.partner-edge { fill: none; stroke: #ea580c; stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+.seam-row { border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 8px; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.seam-row.locked { border-color: #16a34a; background: #f0fdf4; }
+.seam-row .lock { color: #15803d; font-size: 12px; }
+.seam-row button { font-size: 12px; }

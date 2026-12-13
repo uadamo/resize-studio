@@ -158,5 +158,7 @@ export interface Project {
   /** distance of each reference line from the waist on the ORIGINAL pattern, same on every piece (cm, + = below) */
   lineOffsets?: LineOffsets;
   eyelets?: EyeletSettings;
+  /** seams kept as mirror images of each other: keys "leftPieceId>rightPieceId" of neighbouring corset pieces */
+  seamLocks?: string[];
   m: Measurements;
 }

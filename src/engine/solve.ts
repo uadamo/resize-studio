@@ -18,6 +18,7 @@ import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
 import { layoutEyelets, type EyeletLayout } from './eyelets';
+import { mirrorEdges, type Edge } from './seamMatch';
 import { DEFAULT_EYELETS } from '../model/types';
 
 export interface PieceResult {
@@ -186,8 +187,11 @@ export function solve(project: Project): SolveResult {
       .sort((x, y) => x.a.R.y - y.a.R.y);
     return levels;
   };
+  // seams locked as mirror images on the pattern: split their additions evenly; they are re-mirrored below
+  const locked = (s: number) => !!project.seamLocks?.includes(`${pieces[s].id}>${pieces[s + 1].id}`);
   if (m.trueSeams && n > 1) {
     for (let s = 0; s < n - 1; s++) {
+      if (locked(s)) continue;
       const levels = sectionPairs(s);
       const wi = levels.findIndex((e) => e.k === 'waist');
       if (wi < 0 || levels.length < 2) continue;
@@ -239,6 +243,40 @@ export function solve(project: Project): SolveResult {
     defs = deformAll();
   }
 
+  // ---- locked seams: give both edges their average resized shape, mirrored. Each point on the two edges
+  // moves by the same amount in the same direction, so circumferences at the lines are unchanged.
+  const edgeOf = (o: Anchor[], ids: string[], lines: LineGeo[], side: 'L' | 'R'): Edge => ({
+    o,
+    ids,
+    levels: lines.map((l) => l[side].y),
+    waistY: lines.find((l) => l.key === 'waist')![side].y,
+  });
+  const lockedSeams: number[] = [];
+  for (let s = 0; s < n - 1; s++) {
+    if (!locked(s)) continue;
+    try {
+      const A = defs[s],
+        B = defs[s + 1];
+      const res = mirrorEdges(
+        edgeOf(A.outline, seamsOf(A.outline, preps[s].corners).right, A.lines, 'R'),
+        edgeOf(B.outline, seamsOf(B.outline, preps[s + 1].corners).left, B.lines, 'L'),
+        0.5,
+        'subm',
+      );
+      const fix = (o: Anchor[], lines: LineGeo[]) =>
+        lines.map((l) => {
+          const pL = l.idL ? o.find((a) => a.id === l.idL) : undefined,
+            pR = l.idR ? o.find((a) => a.id === l.idR) : undefined;
+          return { ...l, L: pL ? { x: pL.x, y: pL.y } : l.L, R: pR ? { x: pR.x, y: pR.y } : l.R };
+        });
+      defs[s] = { ...A, outline: res.a.o, lines: fix(res.a.o, A.lines) };
+      defs[s + 1] = { ...B, outline: res.b.o, lines: fix(res.b.o, B.lines) };
+      lockedSeams.push(s);
+    } catch (e) {
+      warnings.push(`Seam ${pieces[s].name} / ${pieces[s + 1].name}: could not keep it mirrored (${(e as Error).message}).`);
+    }
+  }
+
   // ---- assemble corset results
   let corset: PieceResult[] = preps.map((p, i) => ({
     piece: p.piece,
@@ -251,6 +289,32 @@ export function solve(project: Project): SolveResult {
     corners: p.corners,
     cupLine: p.piece.cupLine,
   }));
+
+  // hand-shaped curves on a locked seam are copied to the partner edge
+  for (const s of lockedSeams) {
+    const A = corset[s],
+      B = corset[s + 1];
+    const touches = (pc: PieceResult, ids: string[]) =>
+      Object.keys(pc.piece.curveEdits ?? {}).some((k) => {
+        const [f, t] = k.split('>');
+        return ids.includes(f) && ids.includes(t);
+      });
+    const fromA = touches(A, A.seams.right),
+      fromB = touches(B, B.seams.left);
+    if (!fromA && !fromB) continue;
+    try {
+      const res = mirrorEdges(
+        edgeOf(A.out, A.seams.right, A.lines, 'R'),
+        edgeOf(B.out, B.seams.left, B.lines, 'L'),
+        fromA && fromB ? 0.5 : fromA ? 1 : 0,
+        'subm',
+      );
+      corset[s] = { ...A, out: res.a.o, seams: seamsOf(res.a.o, A.corners) };
+      corset[s + 1] = { ...B, out: res.b.o, seams: seamsOf(res.b.o, B.corners) };
+    } catch {
+      /* keep the edited curves as they are */
+    }
+  }
 
   // ---- reports
   const lines: LineReport[] = keys.map((k) => ({

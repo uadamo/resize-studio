@@ -11,6 +11,10 @@ export function HelpPage() {
             four corners (TL/TR/BL/BR) — they decide which edges are seams. Drag the coloured reference lines (underbust, waist, upper
             hip, hip) to their place. If a piece does not reach a line, put the line where it belongs: the piece is extended as a dashed
             <i> ghost</i> so it is resized in proportion. Mark the cup line (where the cup is sewn) on the front pieces.
+            Under <b>Seams</b>, compare each edge with the neighbouring piece's edge (shown mirrored, orange dashed). <i>Match &amp;
+            lock</i> makes the two edges mirror images of each other (their average shape, or one piece's shape). They are then
+            equally long and every line meets at the same point. A locked seam stays that way: reshaping one edge reshapes the
+            other, and both are resized together.
           </li>
           <li>
             <b>Cup pattern.</b> Add the pieces of one cup with the rim at the bottom. Mark the rim on each piece (the edges that are sewn
