@@ -13,7 +13,7 @@ import {
 } from '../model/types';
 import { add, dist, len, mul, norm, sub, dot, type Vec } from './geom';
 import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, type Prepared } from './deform';
-import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, seamsOf, type Seams } from './outline';
+import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, rimRanges, seamsOf, type Seams } from './outline';
 import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
 import { applyCurveEdits } from './curveEdits';
@@ -87,6 +87,8 @@ export interface CupReport {
   /** rim length of the cup scaled by bra size alone */
   rimTrueSize?: number;
   cupSeams: { label: string; lengths: { piece: string; orig: number; now: number }[] }[];
+  /** the middle seam: total of the lower pieces' edges vs the upper pieces' edges */
+  middleSeam?: { lower: { piece: string; orig: number; now: number }[]; upper: { piece: string; orig: number; now: number }[] };
   apexSpanPattern?: number;
 }
 
@@ -596,6 +598,20 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     if (d > 0.15) warnings.push(`Cup seam "${s.label}" differs by ${(d * 10).toFixed(1)} mm after scaling.`);
   }
 
+  // middle seam: lower pieces' top edges together = the upper piece's bottom edge
+  let middleSeam: CupReport['middleSeam'];
+  const ms = cupPieces.filter((c) => c.piece.middleSeam && indexOfId(c.out, c.piece.middleSeam.from) >= 0 && indexOfId(c.out, c.piece.middleSeam.to) >= 0);
+  if (ms.length) {
+    const row = (c: CupPieceResult) => ({ piece: c.piece.name, orig: rangeLength(c.orig, c.piece.middleSeam), now: rangeLength(c.out, c.piece.middleSeam) });
+    middleSeam = { lower: ms.filter((c) => rimRanges(c.piece).length).map(row), upper: ms.filter((c) => !rimRanges(c.piece).length).map(row) };
+    const lo = middleSeam.lower.reduce((t, x) => t + x.now, 0),
+      hi = middleSeam.upper.reduce((t, x) => t + x.now, 0);
+    if (!middleSeam.lower.length || !middleSeam.upper.length)
+      warnings.push('Middle seam is marked only on ' + (middleSeam.lower.length ? 'the lower' : 'the upper') + ' cup pieces — mark it on both the lower pieces (top edges) and the upper piece (bottom edge).');
+    else if (Math.abs(lo - hi) > 0.3)
+      warnings.push(`Middle seam: the lower cup pieces' edges add up to ${lo.toFixed(1)} cm but the upper piece's edge is ${hi.toFixed(1)} cm (${(hi - lo > 0 ? '+' : '') + (hi - lo).toFixed(1)} cm).`);
+  }
+
   // approximate distance between cup centres on the pattern (assembled along the waist line)
   let apexSpanPattern: number | undefined;
   if (bedPieces.length) {
@@ -634,6 +650,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
     cupSx: sx,
     cupSy: sy,
     cupSeams,
+    middleSeam,
     rimTrueSize,
     apexSpanPattern,
   };

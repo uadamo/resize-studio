@@ -7,6 +7,7 @@ import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
 
 interface Props {
   project: Project;
+  setProject: (p: Project) => void;
   result: SolveResult | null;
   error: string | null;
 }
@@ -25,7 +26,11 @@ function geometry(m: Mesh3, mirror: boolean) {
 const lineObj = (pts: V3[], color: string, mirror: boolean) =>
   new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
 
-export default function Corset3D({ project, result, error }: Props) {
+const CUP_FABRIC = ['#f1dcd2', '#e6cabd', '#f6e8e1', '#dcbcad'];
+
+export default function Corset3D({ project, setProject, result, error }: Props) {
+  // lower cup pieces run from the side to centre front unless switched off
+  const cupSwap = project.cupSwap ?? true;
   const host = useRef<HTMLDivElement>(null);
   const [depth, setDepth] = useState(0.78);
   const [both, setBoth] = useState(true);
@@ -43,12 +48,12 @@ export default function Corset3D({ project, result, error }: Props) {
   const asm = useMemo(() => {
     if (!result) return null;
     try {
-      return assemble(result, { depthRatio: depth, gap });
+      return assemble(result, { depthRatio: depth, gap, cupSwap });
     } catch (e) {
       console.error(e);
       return null;
     }
-  }, [result, depth, gap]);
+  }, [result, depth, gap, cupSwap]);
 
   // set up three.js once
   useEffect(() => {
@@ -124,7 +129,15 @@ export default function Corset3D({ project, result, error }: Props) {
       });
       if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror));
       if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror));
-      if (showCup && asm.cup) {
+      if (showCup && asm.cupPieces.length) {
+        g.add(new THREE.Mesh(geometry(asm.cup!.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false })));
+        asm.cupPieces.forEach((cp, i) => {
+          const mat = new THREE.MeshStandardMaterial({ color: CUP_FABRIC[i % CUP_FABRIC.length], roughness: 0.8, side: THREE.DoubleSide, wireframe: wire });
+          g.add(new THREE.Mesh(geometry(cp.mesh, mirror), mat));
+          g.add(lineObj(cp.outline, '#5b4a42', mirror));
+        });
+        if (asm.middleSeam.length > 1) g.add(lineObj(asm.middleSeam, '#0d9488', mirror));
+      } else if (showCup && asm.cup) {
         const mat = new THREE.MeshStandardMaterial({ color: '#f3e6df', roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 0.95 });
         g.add(new THREE.Mesh(geometry(asm.cup, mirror), mat));
         g.add(new THREE.Mesh(geometry(asm.cup.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false })));
@@ -158,6 +171,9 @@ export default function Corset3D({ project, result, error }: Props) {
     }
   }, [asm, both, showLines, showCup, wire]);
 
+  const lowerCups = project.cupPieces.filter((p) => p.rim);
+  const cfCup = lowerCups.length > 1 ? (cupSwap ? lowerCups[lowerCups.length - 1] : lowerCups[0]) : undefined;
+
   const resetView = () => {
     if (view.current) view.current.framed = false;
     setDepth((d) => d + 1e-9);
@@ -182,6 +198,14 @@ export default function Corset3D({ project, result, error }: Props) {
         <label>
           <input type="checkbox" checked={wire} onChange={(e) => setWire(e.target.checked)} /> Wireframe
         </label>
+        {cfCup && (
+          <span>
+            Cup piece at centre front: <b>{cfCup.name}</b>{' '}
+            <button onClick={() => setProject({ ...project, cupSwap: !cupSwap })} title="Switch which lower cup piece sits at centre front">
+              Switch inner / outer
+            </button>
+          </span>
+        )}
         <button onClick={resetView}>Reset view</button>
       </div>
       {error && <div className="warn">{error}</div>}
@@ -189,8 +213,7 @@ export default function Corset3D({ project, result, error }: Props) {
       {asm && (
         <div className="view3d-info">
           <span>
-            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection, and the cup covers it up to the
-            height its pieces' area allows. It is a preview of proportions, not a fitting.
+            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast is a dome over the cup line as deep as the bra size's projection. The cup pieces are laid on it: the lower pieces along the cup line, the upper piece on their middle seam (teal). If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
           </span>
           {asm.girth.length > 0 && (
             <span className="view3d-girth">
@@ -200,6 +223,7 @@ export default function Corset3D({ project, result, error }: Props) {
                 </span>
               ))}
               {gap > 0 && <span>(incl. {gap.toFixed(1)} cm lacing gap)</span>}
+              {asm.cupPieces.length > 0 && asm.middleSeam.length > 1 && <span style={{ color: '#0d9488' }}>Middle seam</span>}
               {asm.cup && <span>Breast projection {asm.cup.height.toFixed(1)} cm{asm.cup.full ? ' · the cup pieces cover the whole modelled breast' : ''}</span>}
             </span>
           )}

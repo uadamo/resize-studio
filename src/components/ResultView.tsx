@@ -194,6 +194,18 @@ export function ResultView({ project, setProject, result, error, onUndo, onReset
                 Cup seam “{s.label}”: {s.lengths.map((l) => `${l.piece} ${l.now.toFixed(2)}`).join(' / ')} cm
               </p>
             ))}
+            {r.cup.middleSeam && (() => {
+              const ms = r.cup.middleSeam;
+              const lo = ms.lower.reduce((t, x) => t + x.now, 0),
+                hi = ms.upper.reduce((t, x) => t + x.now, 0);
+              return (
+                <p className="muted">
+                  Middle seam: lower {ms.lower.map((l) => `${l.piece} ${l.now.toFixed(2)}`).join(' + ')} = <b>{lo.toFixed(2)}</b> cm · upper{' '}
+                  {ms.upper.map((l) => `${l.piece} ${l.now.toFixed(2)}`).join(' + ')} = <b>{hi.toFixed(2)}</b> cm{' '}
+                  {ms.lower.length > 0 && ms.upper.length > 0 && <span className={Math.abs(lo - hi) <= 0.3 ? 'ok' : 'bad'}>Δ {((hi - lo) * 10).toFixed(1)} mm</span>}
+                </p>
+              );
+            })()}
           </div>
         )}
         <div className="card">

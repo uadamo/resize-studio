@@ -592,6 +592,9 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                     rimRanges(piece).map((rr, i) => (
                       <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, rr.from, rr.to))} className="range cup" vectorEffect="non-scaling-stroke" />
                     ))}
+                  {kind === 'cup' && piece.middleSeam && indexOfId(piece.outline, piece.middleSeam.from) >= 0 && indexOfId(piece.outline, piece.middleSeam.to) >= 0 && (
+                    <path d={openPathD(piece.outline, forwardIds(piece.outline, piece.middleSeam.from, piece.middleSeam.to))} className="range middleseam" vectorEffect="non-scaling-stroke" />
+                  )}
                   {kind === 'cup' &&
                     piece.cupSeams?.map((s, i) => (
                       <path key={i} d={openPathD(piece.outline, forwardIds(piece.outline, s.range.from, s.range.to))} className="range cupseam" vectorEffect="non-scaling-stroke" />
@@ -1033,6 +1036,39 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               </p>
               <div className="muted">Add edge as part of rim:</div>
               <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => setRims(p, [...rimRanges(p), range]))} />
+              <h4>Middle seam</h4>
+              <p className="muted">
+                For a cup with an upper piece over two (or more) lower pieces: mark the top edge of each lower piece and the bottom edge
+                of the upper piece. Together they form one seam, so the lower pieces' edges should add up to the upper piece's edge.
+              </p>
+              {piece.middleSeam ? (
+                <div className="row">
+                  <span>{rimRanges(piece).length ? 'Top edge (lower piece)' : 'Bottom edge (upper piece)'}</span>
+                  <b>{rangeLength(piece.outline, piece.middleSeam).toFixed(2)} cm</b>
+                  <button className="icon" title="Other way round" onClick={() => commit((p) => ({ ...p, middleSeam: p.middleSeam && { from: p.middleSeam.to, to: p.middleSeam.from } }))}>
+                    ⇄
+                  </button>
+                  <button className="icon" title="Remove the middle seam" onClick={() => commit((p) => ({ ...p, middleSeam: undefined }))}>
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                <p className="muted">Not marked.</p>
+              )}
+              {(() => {
+                const ms = project.cupPieces.filter((cp) => cp.middleSeam);
+                if (!ms.length) return null;
+                const sum = (list: Piece[]) => list.reduce((t, cp) => t + rangeLength(cp.outline, cp.middleSeam), 0);
+                const lo = ms.filter((cp) => rimRanges(cp).length),
+                  hi = ms.filter((cp) => !rimRanges(cp).length);
+                return (
+                  <p className="muted">
+                    Lower pieces <b>{sum(lo).toFixed(2)} cm</b> · upper piece <b>{sum(hi).toFixed(2)} cm</b>
+                  </p>
+                );
+              })()}
+              <div className="muted">{piece.middleSeam ? 'Replace with:' : 'Mark the middle seam:'}</div>
+              <RangeAdder selAnchor={selAnchor} onAdd={(range) => commit((p) => ({ ...p, middleSeam: range }))} />
               <h4>Cup seams</h4>
               <p className="muted">Mark edges that are sewn together; give matching edges the same label to check their lengths.</p>
               {(piece.cupSeams ?? []).map((s, i) => (

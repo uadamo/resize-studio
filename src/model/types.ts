@@ -70,6 +70,8 @@ export interface Piece {
   rim?: Range;
   /** cup pieces: further edges that are also part of the rim (e.g. a second, separate rim edge on this piece) */
   rimParts?: Range[];
+  /** cup pieces: the middle seam, where the lower cup pieces (their top edges) meet the upper cup piece (its bottom edge) */
+  middleSeam?: Range;
   /** cup pieces: labelled seam edges; edges with the same label are sewn together and checked for equal length */
   cupSeams?: { label: string; range: Range }[];
   /** grainline direction, degrees from vertical (perpendicular to the waist line); positive = clockwise */
@@ -175,6 +177,8 @@ export interface Project {
   name: string;
   pieces: Piece[]; // corset pieces for one half, centre front → centre back
   cupPieces: Piece[]; // pieces of one cup
+  /** 3D view: place the lower cup pieces along the cup line in the opposite order (last one at centre front) */
+  cupSwap?: boolean;
   enabledLines: Record<LineKey, boolean>;
   /** distance of each reference line from the waist on the ORIGINAL pattern, same on every piece (cm, + = below) */
   lineOffsets?: LineOffsets;

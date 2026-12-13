@@ -171,7 +171,7 @@ export default function App() {
         {tab === 'result' && <ResultView project={project} setProject={setProject} result={result} error={error} onUndo={undo.current.length ? doUndo : undefined} onResetCurves={hasCurves ? resetCurves : undefined} />}
         {tab === '3d' && (
           <Suspense fallback={<div className="panel">Loading the 3D view…</div>}>
-            <Corset3D project={project} result={result} error={error} />
+            <Corset3D project={project} setProject={setProject} result={result} error={error} />
           </Suspense>
         )}
         {tab === 'help' && <HelpPage />}

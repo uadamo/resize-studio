@@ -1,7 +1,7 @@
 import ClipperLib from 'clipper-lib';
 import type { SolveResult } from './solve';
 import type { Anchor, LineKey } from '../model/types';
-import { cubicBetween, flattenOutline, forwardIds, indexOfId, signedArea } from './outline';
+import { cubicBetween, flattenOutline, forwardIds, indexOfId, rimRanges, signedArea } from './outline';
 import { evalC, type Vec } from './geom';
 import { inside } from './eyelets';
 import { breastModel } from './sizing';
@@ -36,13 +36,27 @@ export interface Assembly {
   cupLine: V3[];
   /** the cup: `height` is the breast projection used, `edge` its top edge, `full` when the cup pieces cover more than the whole modelled breast */
   cup?: Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3 };
+  /** the cup pieces placed on the breast: lower pieces along the cup line, upper pieces on the middle seam */
+  cupPieces: CupPiece3[];
+  /** the middle seam where the lower and upper cup pieces meet */
+  middleSeam: V3[];
   eyelets: { c: V3; n: V3; R: number }[];
   /** full circumference (both halves + lacing gap) at each reference line, measured on the model */
   girth: { key: LineKey; cm: number }[];
   bounds: { min: V3; max: V3 };
 }
 
+export interface CupPiece3 {
+  id: string;
+  name: string;
+  role: 'lower' | 'upper';
+  mesh: Mesh3;
+  outline: V3[];
+}
+
 export interface AssembleOpts {
+  /** lower cup pieces from the side to centre front instead of the cup tab's order */
+  cupSwap?: boolean;
   /** front-to-back depth of the body as a fraction of its side-to-side width */
   depthRatio: number;
   /** total opening at the back */
@@ -79,6 +93,19 @@ function seamX(pl: Vec[], y: number): number {
     }
   }
   return top.x;
+}
+
+/** closed polyline with no segment longer than `max` (so it follows the curved surface once mapped) */
+export function densify(poly: Vec[], max = 0.5): Vec[] {
+  const out: Vec[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i],
+      b = poly[(i + 1) % poly.length];
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / max));
+    for (let k = 0; k < n; k++) out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n });
+  }
+  out.push(poly[0]);
+  return out;
 }
 
 // ---------------------------------------------------------------- triangulation
@@ -251,7 +278,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       hMax: yw - Math.min(...ys),
     });
   }
-  const empty: Assembly = { pieces: [], lines: [], cupLine: [], eyelets: [], girth: [], bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } } };
+  const empty: Assembly = { pieces: [], cupPieces: [], middleSeam: [], lines: [], cupLine: [], eyelets: [], girth: [], bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } } };
   if (!ps.length) return empty;
 
   // height grid
@@ -325,7 +352,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       const v = map(i, q).v;
       positions.push(v.x, v.y, v.z);
     }
-    return { id: P.id, name: P.name, mesh: { positions, indices: g.tri }, outline: [...P.poly, P.poly[0]].map((q) => map(i, q, 0.04).v) };
+    return { id: P.id, name: P.name, mesh: { positions, indices: g.tri }, outline: densify(P.poly).map((q) => map(i, q, 0.04).v) };
   });
 
   const lines: Assembly['lines'] = [];
@@ -367,7 +394,9 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   const cupArea = r.cups.reduce((s, c) => s + Math.abs(signedArea(flattenOutline(c.out, 0.05))), 0);
   const cr = r.cup;
   const projection = cr ? (cr.scale?.m1.projection ?? breastModel(cr.originalSize).projection) : undefined;
-  const cup = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
+  const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, projection, onBody) : undefined;
+  const placed = dm ? placeCupPieces(r, rimSH, dm.surf, !!opts.cupSwap, cell) : { pieces: [], middle: [] };
+  const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
   const eyelets: Assembly['eyelets'] = [];
@@ -385,7 +414,8 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
     max: { x: Math.max(...all.map((v) => v.x)), y: Math.max(...all.map((v) => v.y)), z: Math.max(...all.map((v) => v.z)) },
   };
   if (cup) for (let k = 0; k < cup.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cup.positions[k + 2]);
-  return { pieces, lines, cupLine, cup, eyelets, girth, bounds };
+  for (const cp of placed.pieces) for (let k = 0; k < cp.mesh.positions.length; k += 3) bounds.max.z = Math.max(bounds.max.z, cp.mesh.positions[k + 2]);
+  return { pieces, lines, cupLine, cup, cupPieces: placed.pieces, middleSeam: placed.middle, eyelets, girth, bounds };
 }
 
 // ---------------------------------------------------------------- cup dome
@@ -433,7 +463,7 @@ function clipHalf(poly: Vec[], n: Vec, c: number): Vec[] {
  * middle. The cup covers it from the cup line up to a straight top edge, placed so that the covered area equals the
  * area of the cup pieces.
  */
-function dome(rim: Vec[], area: number, cell: number, projection: number | undefined, onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 }): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3 }) | undefined {
+function dome(rim: Vec[], area: number, cell: number, projection: number | undefined, onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 }): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf }) | undefined {
   const p0 = rim[0],
     p1 = rim[rim.length - 1];
   const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
@@ -463,6 +493,7 @@ function dome(rim: Vec[], area: number, cell: number, projection: number | undef
   // spherical cap profile over the root (as in the breast model): projection H, base radius dMax
   const R = (dMax * dMax + H * H) / (2 * H);
   const lift = (q: Vec, extra = 0.03) => {
+    if (!inside(loop, q)) return extra;
     const rho = Math.max(0, dMax - dBound(q));
     return Math.max(0, Math.sqrt(Math.max(0, R * R - rho * rho)) - (R - H)) + extra;
   };
@@ -501,5 +532,262 @@ function dome(rim: Vec[], area: number, cell: number, projection: number | undef
   for (const v of best.V) positions.push(v.x, v.y, v.z);
   const whole = make(hUp + 0.01);
   const breast = { positions: whole.V.flatMap((v) => [v.x, v.y, v.z]), indices: whole.g.tri };
-  return { positions, indices: best.g.tri, height: H, edge: full ? [] : edge, full, breast };
+  return { positions, indices: best.g.tri, height: H, edge: full ? [] : edge, full, breast, up, surf: (q: Vec, extra = 0.03) => onBody(q.x, q.y, lift(q, extra)).v };
+}
+
+// ---------------------------------------------------------------- cup pieces on the breast
+
+type Surf = (q: Vec, extra?: number) => V3;
+const d3 = (a: V3, b: V3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+/** a polyline on the body surface (in s,h coordinates), parameterised by its length in 3D */
+class SurfPath {
+  L: number[] = [0];
+  total: number;
+  q: Vec[];
+  constructor(q: Vec[], surf: Surf) {
+    this.q = q;
+    let prev = surf(q[0]);
+    for (let i = 1; i < q.length; i++) {
+      const v = surf(q[i]);
+      this.L.push(this.L[i - 1] + d3(v, prev));
+      prev = v;
+    }
+    this.total = this.L[this.L.length - 1] || 1e-9;
+  }
+  /** point at fraction f of the length (extrapolated past the ends) */
+  at(f: number): Vec {
+    const q = this.q,
+      L = this.L,
+      n = q.length;
+    if (n < 2) return q[0];
+    const s = f * this.total;
+    let i = 0;
+    if (s <= 0) i = 0;
+    else if (s >= this.total) i = n - 2;
+    else while (i < n - 2 && L[i + 1] < s) i++;
+    const seg = L[i + 1] - L[i] || 1e-9;
+    const t = (s - L[i]) / seg;
+    return { x: q[i].x + (q[i + 1].x - q[i].x) * t, y: q[i].y + (q[i + 1].y - q[i].y) * t };
+  }
+  tangent(f: number): Vec {
+    const a = this.at(f - 0.01),
+      b = this.at(f + 0.01);
+    const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+  }
+}
+
+/** walk from q0 in direction `dir` (s,h coordinates) until `d` cm have been covered on the surface */
+function march(q0: Vec, dir: Vec, d: number, surf: Surf): Vec {
+  if (d <= 1e-6) return q0;
+  const step = 0.25;
+  let q = q0,
+    P = surf(q0),
+    acc = 0;
+  for (let k = 0; k < 800; k++) {
+    const qn = { x: q.x + dir.x * step, y: q.y + dir.y * step };
+    const Pn = surf(qn);
+    const l = d3(P, Pn);
+    if (acc + l >= d) {
+      const t = (d - acc) / (l || 1e-9);
+      return { x: q.x + (qn.x - q.x) * t, y: q.y + (qn.y - q.y) * t };
+    }
+    acc += l;
+    q = qn;
+    P = Pn;
+  }
+  return q;
+}
+
+/** closest point of a polyline: fraction of its length, and distance */
+function closest(pl: Vec[], p: Vec): { f: number; d: number } {
+  let acc = 0,
+    best = { s: 0, d: Infinity };
+  for (let i = 0; i < pl.length - 1; i++) {
+    const a = pl[i],
+      b = pl[i + 1];
+    const abx = b.x - a.x,
+      aby = b.y - a.y;
+    const l = Math.hypot(abx, aby);
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / (l * l || 1)));
+    const d = Math.hypot(a.x + abx * t - p.x, a.y + aby * t - p.y);
+    if (d < best.d) best = { s: acc + t * l, d };
+    acc += l;
+  }
+  return { f: acc ? best.s / acc : 0, d: best.d };
+}
+const ptAt = (pl: Vec[], f: number): Vec => {
+  const L = plLen(pl);
+  let s = Math.max(0, Math.min(1, f)) * L;
+  for (let i = 0; i < pl.length - 1; i++) {
+    const l = Math.hypot(pl[i + 1].x - pl[i].x, pl[i + 1].y - pl[i].y);
+    if (s <= l || i === pl.length - 2) {
+      const t = l ? Math.min(1, s / l) : 0;
+      return { x: pl[i].x + (pl[i + 1].x - pl[i].x) * t, y: pl[i].y + (pl[i + 1].y - pl[i].y) * t };
+    }
+    s -= l;
+  }
+  return pl[pl.length - 1];
+};
+/**
+ * Hangs a pattern piece from one of its edges: the edge is laid along `target` (fraction of the edge → point on the
+ * body surface), and every other point goes out from its nearest point on the edge, in the direction the piece has
+ * there once the edge is turned to lie along its target, for its distance from the edge (measured on the surface).
+ */
+function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf): (p: Vec) => Vec {
+  // best rotation of the edge (pattern y points down, the body's h up) onto its target
+  const K = 24;
+  const A = Array.from({ length: K + 1 }, (_, k) => {
+    const q = ptAt(edge, k / K);
+    return { x: q.x, y: -q.y };
+  });
+  const B = Array.from({ length: K + 1 }, (_, k) => target(k / K));
+  const ca = { x: A.reduce((t, q) => t + q.x, 0) / A.length, y: A.reduce((t, q) => t + q.y, 0) / A.length };
+  const cb = { x: B.reduce((t, q) => t + q.x, 0) / B.length, y: B.reduce((t, q) => t + q.y, 0) / B.length };
+  let sc = 0,
+    sd = 0;
+  A.forEach((a, k) => {
+    const ax = a.x - ca.x,
+      ay = a.y - ca.y,
+      bx = B[k].x - cb.x,
+      by = B[k].y - cb.y;
+    sd += ax * bx + ay * by;
+    sc += ax * by - ay * bx;
+  });
+  const th = Math.atan2(sc, sd),
+    co = Math.cos(th),
+    si = Math.sin(th);
+  const rot = (v: Vec): Vec => ({ x: v.x * co - -v.y * si, y: v.x * si + -v.y * co }); // pattern vector → body direction
+  return (p) => {
+    const c = closest(edge, p);
+    const base = target(c.f);
+    if (c.d < 1e-6) return base;
+    const e = ptAt(edge, c.f);
+    const v = rot({ x: (p.x - e.x) / c.d, y: (p.y - e.y) / c.d });
+    return march(base, v, c.d, surf);
+  };
+}
+const plLen = (pl: Vec[]) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pl[i - 1].x, p.y - pl[i - 1].y) : 0), 0);
+/** cup pieces are drawn with centre front on the left: run edges left → right */
+const leftToRight = (pl: Vec[]) => (pl.length > 1 && pl[0].x > pl[pl.length - 1].x ? [...pl].reverse() : pl);
+
+/**
+ * Lays the cup pieces on the breast. The lower pieces (those with a rim) go along the cup line from centre front, in the
+ * cup tab's order (reversed with `swap`); a point of a piece moves up the breast from its rim by its distance from the
+ * rim. When the lower pieces have a middle seam, their middle seams make one line on the breast, and each lower piece
+ * fills the band between its part of the cup line and its part of that line exactly, so neighbours meet. The upper
+ * pieces (a middle seam, no rim) are hung from that line and go up the breast by their distance from it.
+ */
+/** the direction away from the cup line's dip (up the breast), in body-surface coordinates */
+function upOf(rim: Vec[]): Vec {
+  const p0 = rim[0],
+    p1 = rim[rim.length - 1];
+  const span = Math.hypot(p1.x - p0.x, p1.y - p0.y) || 1;
+  const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+  let up = { x: -(p1.y - p0.y) / span, y: (p1.x - p0.x) / span };
+  const side = (q: Vec) => (q.x - mid.x) * up.x + (q.y - mid.y) * up.y;
+  if (Math.max(...rim.map(side)) > -Math.min(...rim.map(side))) up = { x: -up.x, y: -up.y };
+  return up;
+}
+
+function placeCupPieces(r: SolveResult, rim: Vec[], surf: Surf, swap: boolean, cell: number): { pieces: CupPiece3[]; middle: V3[] } {
+  const rangePl = (o: Anchor[], from: string, to: string) => (indexOfId(o, from) >= 0 && indexOfId(o, to) >= 0 ? idsPolyline(o, forwardIds(o, from, to), 10) : []);
+  const lower = r.cups.filter((c) => rimRanges(c.piece).length);
+  if (swap) lower.reverse();
+  const upper = r.cups.filter((c) => !rimRanges(c.piece).length && c.piece.middleSeam);
+  if (!lower.length) return { pieces: [], middle: [] };
+
+  const CL = new SurfPath(rim, surf);
+  const rims = lower.map((c) =>
+    rimRanges(c.piece)
+      .map((rr) => leftToRight(rangePl(c.out, rr.from, rr.to)))
+      .filter((pl) => pl.length > 1)
+      .sort((a, b) => a[0].x - b[0].x)
+      .flat(),
+  );
+  const lens = rims.map(plLen);
+  const tot = lens.reduce((a, b) => a + b, 0) || 1;
+  const offs = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
+  const F = (i: number, a: number) => (offs[i] + a * lens[i]) / tot;
+  const hangs = lower.map((_, i) => hanger(rims[i], (f) => CL.at(F(i, f)), surf));
+  // the middle seam: each point goes up from its nearest rim point, square to the cup line (tilted up the body), so the
+  // lower pieces' top corners meet where their rims meet
+  const up = upOf(rim);
+  const dirAt = (f: number) => {
+    const t = CL.tangent(f);
+    let n = { x: -t.y, y: t.x };
+    if (n.x * up.x + n.y * up.y < 0) n = { x: -n.x, y: -n.y };
+    const v = { x: n.x + up.x, y: n.y + up.y };
+    const l = Math.hypot(v.x, v.y) || 1;
+    return { x: v.x / l, y: v.y / l };
+  };
+  const fromRim = (i: number, p: Vec): Vec => {
+    const c = closest(rims[i], p);
+    const f = F(i, c.f);
+    return march(CL.at(f), dirAt(f), c.d, surf);
+  };
+
+  // the middle seam on the breast
+  const mids = lower.map((c) => (c.piece.middleSeam ? leftToRight(rangePl(c.out, c.piece.middleSeam.from, c.piece.middleSeam.to)) : []));
+  const M: Vec[][] = mids.map((pl, i) => pl.map((p) => fromRim(i, p)));
+  for (let i = 1; i < M.length; i++)
+    if (M[i - 1].length && M[i].length) {
+      const a = M[i - 1][M[i - 1].length - 1],
+        b = M[i][0];
+      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      M[i - 1][M[i - 1].length - 1] = m;
+      M[i][0] = m;
+    }
+  const MP = M.map((q) => (q.length > 1 ? new SurfPath(q, surf) : null));
+
+  const meshOf = (c: (typeof r.cups)[number], f: (p: Vec) => Vec, role: CupPiece3['role']): CupPiece3 => {
+    const poly = flattenOutline(c.out, 0.03);
+    const g = gridMesh(poly, cell * 0.7);
+    const positions: number[] = [];
+    for (const q of g.pts) {
+      const v = surf(f(q), 0.3);
+      positions.push(v.x, v.y, v.z);
+    }
+    return { id: c.piece.id, name: c.piece.name, role, mesh: { positions, indices: g.tri }, outline: densify(poly, 0.3).map((q) => surf(f(q), 0.36)) };
+  };
+
+  const pieces: CupPiece3[] = lower.map((c, i) => {
+    const mp = MP[i];
+    if (!mp) return meshOf(c, hangs[i], 'lower');
+    const ms = mids[i];
+    return meshOf(
+      c,
+      (p) => {
+        const cr = closest(rims[i], p),
+          cm = closest(ms, p);
+        const b = cr.d + cm.d > 1e-9 ? cr.d / (cr.d + cm.d) : 0;
+        const a = (1 - b) * cr.f + b * cm.f;
+        const B = CL.at(F(i, a)),
+          T = mp.at(a);
+        if (b <= 0) return B;
+        if (b >= 1) return T;
+        // b of the way from B to T, measured on the surface
+        const K = 10;
+        const qs = Array.from({ length: K + 1 }, (_, k) => ({ x: B.x + ((T.x - B.x) * k) / K, y: B.y + ((T.y - B.y) * k) / K }));
+        return new SurfPath(qs, surf).at(b);
+      },
+      'lower',
+    );
+  });
+
+  // upper pieces hang from the joined middle seam
+  const all = M.flatMap((q, i) => (i && M[i - 1].length ? q.slice(1) : q));
+  if (all.length > 1 && upper.length) {
+    const AP = new SurfPath(all, surf);
+    const ums = upper.map((c) => leftToRight(rangePl(c.out, c.piece.middleSeam!.from, c.piece.middleSeam!.to)));
+    const ul = ums.map(plLen);
+    const ut = ul.reduce((a, b) => a + b, 0) || 1;
+    upper.forEach((c, j) => {
+      if (ums[j].length < 2) return;
+      const off = ul.slice(0, j).reduce((a, b) => a + b, 0);
+      pieces.push(meshOf(c, hanger(ums[j], (f) => AP.at((off + f * ul[j]) / ut), surf), 'upper'));
+    });
+  }
+  return { pieces, middle: all.length > 1 ? all.map((q) => surf(q, 0.42)) : [] };
 }
