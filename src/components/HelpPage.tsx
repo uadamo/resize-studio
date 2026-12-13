@@ -24,8 +24,11 @@ export function HelpPage() {
             the leftover length goes to the top and bottom ends.
           </li>
           <li>
-            <b>Result.</b> Compare with the original, check the seam table and warnings, and download a full-size tiled PDF with the
-            seam allowance you choose.
+            <b>Result.</b> Compare with the original, check the seam table and warnings, and download a full-size PDF with the
+            seam allowance you choose. Pieces are packed onto as few pages as possible and kept whole, turned if that helps. Only a
+            piece too large for one page at any angle is split into parts. Each part ends at a numbered blue join line, and one of
+            the two parts carries a grey 1 cm overlap strip. Cut the other part along its join line and lay it on the strip so the
+            join lines and tick marks meet.
           </li>
         </ol>
       </section>
