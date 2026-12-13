@@ -100,3 +100,15 @@ describe('cup pieces hung from each other', () => {
     for (const c of asm.cupPieces) for (const v of c.mesh.positions) expect(Number.isFinite(v)).toBe(true);
   });
 });
+
+describe('rims marked the other way round', () => {
+  it('turns a rim round when that is the only way the rims join up, and says so', () => {
+    const cups = threePieceCup();
+    const u = cups[2];
+    cups[2] = { ...u, rim: { from: u.rim!.to, to: u.rim!.from, ...(u.rim!.back ? {} : { back: true }) } };
+    const t = cupTopology(cups.map((piece) => ({ piece, o: piece.outline })));
+    expect(t.rimResolved).toBe(true);
+    expect(t.rim.map((e) => cups[e.pi].name)).toEqual(['Cup piece 3', 'Cup inner', 'Cup outer']);
+    expect(t.notes.some((n) => n.includes('Cup piece 3') && n.includes('turned round'))).toBe(true);
+  });
+});

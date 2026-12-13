@@ -1,5 +1,5 @@
 import type { Anchor, Piece, Range } from './types';
-import { rangeLength, rimRanges } from '../engine/outline';
+import { rangeLength, reverseRange, rimRanges } from '../engine/outline';
 import { commonEdges, sidesOf } from './commonLines';
 
 /**
@@ -148,9 +148,43 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
   pieces.forEach(({ piece, o }, pi) => {
     for (const r of rimRanges(piece)) if (has(o, r)) rimEdges.push({ pi, label: 'rim', range: r, len: rangeLength(o, r) });
   });
-  const rc = rimEdges.length ? chainsOf(rimEdges) : [];
+  let rc = rimEdges.length ? chainsOf(rimEdges) : [];
+  // Rims that only join up when one of them runs the other way (e.g. a short rim marked from the wrong end): join them
+  // anyway, turning those around, and say so. The direction most of the rim runs (by length) is kept.
+  const flip = (c: EdgeRef[]) => [...c].reverse().map((e) => ({ ...e, range: reverseRange(e.range) }));
+  const head = (c: EdgeRef[]) => c[0],
+    tail = (c: EdgeRef[]) => c[c.length - 1];
+  const meets = (a: EdgeRef, ae: 'from' | 'to', b: EdgeRef, be: 'from' | 'to') => same(a.pi, a.range[ae], b.pi, b.range[be]);
+  for (let merged = true; merged && rc.length > 1; ) {
+    merged = false;
+    for (let i = 0; i < rc.length && !merged; i++)
+      for (let j = 0; j < rc.length && !merged; j++) {
+        if (i === j) continue;
+        const A = rc[i],
+          B = rc[j];
+        let C: EdgeRef[] | undefined;
+        if (meets(tail(A), 'to', head(B), 'from')) C = [...A, ...B];
+        else if (meets(tail(A), 'to', tail(B), 'to')) C = [...A, ...flip(B)];
+        else if (meets(head(A), 'from', head(B), 'from')) C = [...flip(B), ...A];
+        if (C) {
+          rc = rc.filter((_, k) => k !== i && k !== j);
+          rc.push(C);
+          merged = true;
+        }
+      }
+  }
   const rimResolved = rc.length <= 1;
-  if (!rimResolved)
+  if (rc.length === 1) {
+    const isFlipped = (e: EdgeRef) => !rimEdges.some((x) => x.pi === e.pi && x.range.from === e.range.from && x.range.to === e.range.to && !!x.range.back === !!e.range.back);
+    const flippedLen = rc[0].filter(isFlipped).reduce((t, e) => t + e.len, 0);
+    const total = rc[0].reduce((t, e) => t + e.len, 0);
+    if (flippedLen > total / 2) rc[0] = flip(rc[0]);
+    const turned = [...new Set(rc[0].filter(isFlipped).map((e) => pieces[e.pi].piece.name))];
+    if (turned.length)
+      notes.push(
+        `The rim of ${turned.join(', ')} runs the other way to the rest of the rim, so it was turned round to join up (rims follow one another, each starting where the previous one ends).`,
+      );
+  } else if (!rimResolved)
     notes.push(
       `Couldn't join the rims into one line (${rc.map((c) => c.map((e) => pieces[e.pi].piece.name).join(' → ')).join(' | ')}): each rim should start where the previous one ends. Using them in this order.`,
     );

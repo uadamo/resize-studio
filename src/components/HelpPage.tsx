@@ -51,7 +51,7 @@ export function HelpPage() {
             <b>3D view.</b> The resized pieces sewn together, as an approximate model: at every height the pieces are laid side by
             side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
             breast sits on the cup line and holds the average measured volume for the bra size (about 225 ml for 75A, 425 ml for 75B,
-            700 ml for 75C, 950 ml for 75D; sister sizes count as one step), in a teardrop shape: full and round below the nipple,
+            700 ml for 75C, 950 ml for 75D; each band step adds half a cup step), in a teardrop shape: full and round below the nipple,
             a straight slope above it. Its projection is whatever that volume needs over the cup line. The cup pieces are laid
             over it: pieces whose rim is their main edge along the cup line; a piece with only a short rim (such as an upper piece
             reaching centre front) from the line it shares with those, on the far side of it, so it goes up. Everything is

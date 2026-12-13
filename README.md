@@ -30,7 +30,7 @@ Projects are saved automatically in the browser (IndexedDB). You can also save t
   - root (wire) width increases about 0.6 cm per sister-size step
   - projection is solved from the bust difference.
 
-  For the 3D view the breast instead holds the average measured volume for the size: medians of about 225 ml (A), 425 ml (B), 700 ml (C) and 950 ml (D or larger) per breast from a Lund University study of bra size and breast volume (taken as band 75; one band step counts as one cup step). This agrees with 3D-scan data (median ≈ 515 ml). It is shaped as a teardrop over the cup line: full below the nipple (which sits ~45 % up the root) and a straight slope above it.
+  For the 3D view the breast instead holds the average measured volume for the size: medians of about 225 ml (A), 425 ml (B), 700 ml (C) and 950 ml (D or larger) per breast from a Lund University study of bra size and breast volume (taken as band 75; one band step counts as half a cup step). This agrees with 3D-scan data (median ≈ 515 ml). It is shaped as a teardrop over the cup line: full below the nipple (which sits ~45 % up the root) and a straight slope above it.
 
   The cup pattern is scaled along the rim and toward the apex by the model's ratios. Its rim is then fitted exactly to the corset's cup line, whose depth is set by waist → underbust (its two outer ends stay fixed). The cup scaled by bra size alone can be shown as an overlay for comparison.
 

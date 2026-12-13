@@ -108,8 +108,8 @@ export function cupScale(orig: CupSize, target: CupSize) {
  *     ≈ 225 ml for an A cup, 425 ml for B, 700 ml for C and 950 ml for D or larger, with wide ranges in each cup;
  *   - 3D-scan normative data (via Wikipedia, "Breast measurement"): median ≈ 515 ml, interquartile range 310–850 ml;
  *   - fitted-bra studies agree that volume grows with both band and cup.
- * The study's sizes are taken as band 75 (34), and one band step counts as one cup step (the sister-size rule), so
- * the table is indexed by the sister index. Past the data, each step adds ~230 ml; below it, each step takes ~40 %.
+ * The study's sizes are taken as band 75 (34). Volume grows with the band too, but more slowly than with the cup: one
+ * band step counts as half a cup step. Past the data, each step adds ~230 ml; below it, each step takes ~40 %.
  */
 const VOLUME_BY_SISTER: [number, number][] = [
   [0, 30],
@@ -122,7 +122,7 @@ const VOLUME_BY_SISTER: [number, number][] = [
   [7, 950],
 ];
 export function breastVolume(s: CupSize): number {
-  const si = sisterIndex(s);
+  const si = 4 + (s.cup - 1) + 0.5 * ((s.band - 75) / 5); // 75A = 4
   const T = VOLUME_BY_SISTER;
   if (si <= T[0][0]) return T[0][1];
   const last = T[T.length - 1];
