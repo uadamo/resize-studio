@@ -60,7 +60,10 @@ export interface Piece {
   outline: Anchor[];
   image?: ScanImage;
   corners?: Corners;
+  /** legacy per-piece line positions; now derived from `waistY` + the project's `lineOffsets` */
   lines: Partial<Record<LineKey, RefLine>>;
+  /** corset pieces: height (cm, y down) of the waist line on this piece */
+  waistY?: number;
   /** corset pieces: part of the outline where the cup is sewn on */
   cupLine?: Range;
   /** cup pieces: part of the outline forming the cup rim (attaches to the cup bed) */
@@ -109,7 +112,7 @@ export interface Measurements {
   bodyUnderbust: number | null;
   apexSpan: number | null;
   neckToBust: number | null;
-  upperHipOffset: number; // cm below the waist
+  upperHipOffset: number; // legacy, unused
   seamWeights: number[]; // per seam (between piece i and i+1), default 1
   cupMode: 'cupDrives' | 'corsetDrives';
   cupOriginal: CupSize;
@@ -118,11 +121,16 @@ export interface Measurements {
   trueSeams: boolean;
 }
 
+export type LineOffsets = { underbust: number; upperHip: number; hip: number };
+export const DEFAULT_OFFSETS: LineOffsets = { underbust: -13, upperHip: 8, hip: 18 };
+
 export interface Project {
   version: 1;
   name: string;
   pieces: Piece[]; // corset pieces for one half, centre front → centre back
   cupPieces: Piece[]; // pieces of one cup
   enabledLines: Record<LineKey, boolean>;
+  /** distance of each reference line from the waist on the ORIGINAL pattern, same on every piece (cm, + = below) */
+  lineOffsets?: LineOffsets;
   m: Measurements;
 }

@@ -28,24 +28,8 @@ export function emptyProject(): Project {
     pieces: [],
     cupPieces: [],
     enabledLines: { underbust: true, waist: true, upperHip: true, hip: true },
+    lineOffsets: { underbust: -13, upperHip: 8, hip: 18 },
     m: defaultMeasurements(0),
-  };
-}
-
-/** Default reference line positions for a new piece, from its bounding box. */
-export function defaultLines(o: Anchor[], upperHipOffset: number): Piece['lines'] {
-  if (!o.length) return {};
-  const ys = o.map((a) => a.y);
-  const top = Math.min(...ys),
-    bot = Math.max(...ys);
-  const h = bot - top;
-  const waist = top + h * 0.5;
-  const L = (y: number) => ({ yL: y, yR: y });
-  return {
-    underbust: L(top + h * 0.2),
-    waist: L(waist),
-    upperHip: L(waist + upperHipOffset),
-    hip: L(Math.min(bot - 0.5, waist + upperHipOffset * 2)),
   };
 }
 
@@ -177,6 +161,7 @@ function demoPiece(spec: DemoSpec): Piece {
   return {
     id,
     name: spec.name,
+    waistY: 0,
     outline,
     corners: { tl: g(tl), tr: g(tr), bl: g(bl), br: g(br) },
     lines,
@@ -187,7 +172,8 @@ function demoPiece(spec: DemoSpec): Piece {
 function demoCup(name: string, side: 'inner' | 'outer'): Piece {
   // A petal-shaped cup half; rim along the bottom-curved edge.
   const id = newId('c');
-  const s = side === 'inner' ? 1 : -1;
+  // CF is on the left: the inner piece lies toward centre front (left), the outer piece toward the side (right)
+  const s = side === 'inner' ? -1 : 1;
   const raw: Anchor[] = [
     { id: 'apex', x: 0, y: -12, hin: { x: 0, y: 0 }, hout: { x: 0, y: 0 }, smooth: false },
     { id: 'top', x: 3.5 * s, y: -11, hin: { x: -1.2 * s, y: -0.4 }, hout: { x: 1.4 * s, y: 0.5 }, smooth: true },
@@ -240,7 +226,7 @@ export function demoProject(): Project {
   m.circ.upperHip.target = 84;
   m.circ.hip.target = 98;
   m.vert.waistToUnderbust.target = 14;
-  m.vert.waistToHip.target = 19;
+  m.vert.waistToUpperHip.target = 8.5;
   m.bodyBust = 92;
   m.bodyUnderbust = 76;
   m.apexSpan = 18;
@@ -252,6 +238,7 @@ export function demoProject(): Project {
     pieces,
     cupPieces,
     enabledLines: { underbust: true, waist: true, upperHip: true, hip: true } as Record<LineKey, boolean>,
+    lineOffsets: { underbust: -13, upperHip: 8, hip: 18 },
     m,
   };
 }

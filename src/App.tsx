@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, set } from 'idb-keyval';
 import type { Project } from './model/types';
 import { demoProject, emptyProject } from './model/defaults';
-import { normalize } from './model/normalize';
+import { migrate, normalize } from './model/normalize';
 import { solve, type SolveResult } from './engine/solve';
 import { PieceEditor } from './components/PieceEditor';
 import { MeasurementsPanel } from './components/MeasurementsPanel';
@@ -27,7 +27,7 @@ export default function App() {
   useEffect(() => {
     get(KEY)
       .then((p) => {
-        if (p && (p as Project).version === 1) setProjectState(p as Project);
+        if (p && (p as Project).version === 1) setProjectState(migrate(p as Project));
       })
       .finally(() => setLoaded(true));
   }, []);
@@ -103,7 +103,7 @@ export default function App() {
       const p = JSON.parse(await f.text()) as Project;
       if (p.version !== 1 || !Array.isArray(p.pieces)) throw new Error('Not a Resize Studio project file');
       pushHistory();
-      setProjectState(p);
+      setProjectState(migrate(p));
     } catch (e) {
       alert(String(e));
     }

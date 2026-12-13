@@ -2,8 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import type { SolveResult } from '../engine/solve';
 import { PatternPreview } from './PatternPreview';
 import { SolveError } from './SolveError';
-import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LABEL, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
-import { normalize } from '../model/normalize';
+import { LINE_COLOR, LINE_KEYS, LINE_LABEL, VERT_KEYS, VERT_LINE, type LineKey, type MeasureInput, type Project } from '../model/types';
+import { lineOffsetsOf, normalize } from '../model/normalize';
 import { prepare } from '../engine/deform';
 import { dist } from '../engine/geom';
 import { EU_BANDS, EU_CUPS, breastModel, formatSize, sizeFromBody, cupScale } from '../engine/sizing';
@@ -20,6 +20,7 @@ interface Props {
 
 export function MeasurementsPanel({ project, setProject, pushHistory, result, error, onUndo, onResetCurves }: Props) {
   const p = normalize(project);
+  const offs = lineOffsetsOf(project);
   const [editCurves, setEditCurves] = useState(false);
   // functional updates so several edits in one event (e.g. "reset all") do not overwrite each other
   const latest = useRef(project);
@@ -66,18 +67,6 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
   }, [p]);
 
   const size = m.bodyBust && m.bodyUnderbust && m.bodyBust > m.bodyUnderbust ? sizeFromBody(m.bodyBust, m.bodyUnderbust) : null;
-
-  const placeUpperHip = () => {
-    pushHistory();
-    setProject({
-      ...project,
-      pieces: p.pieces.map((pc) => {
-        const w = pc.lines.waist;
-        if (!w) return pc;
-        return { ...pc, lines: { ...pc.lines, upperHip: { yL: w.yL + m.upperHipOffset, yR: w.yR + m.upperHipOffset } } };
-      }),
-    });
-  };
 
   return (
     <div className="measure-split">
@@ -126,19 +115,15 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
             ))}
           </tbody>
         </table>
-        <div className="row">
-          <label>
-            Upper hip line is{' '}
-            <input className="num" type="number" value={m.upperHipOffset} onChange={(e) => setM({ upperHipOffset: +e.target.value })} /> cm below
-            the waist
-          </label>
-          <button onClick={placeUpperHip}>Place upper-hip lines on all pieces</button>
-        </div>
-      </section>
+</section>
 
       <section className="card">
         <h3>Vertical lengths</h3>
-        <p className="muted">Measured at centre front. Every seam is lengthened in the same proportion, including the parts above the underbust and below the hip.</p>
+        <p className="muted">
+          Measured at centre front, from the waist. The waist stays in place. Everything <b>above</b> the waist (up to the
+          top edge) is scaled by the underbust factor. Everything <b>below</b> the waist, including the hip line and the bottom
+          edge, is scaled by the upper-hip factor. The lines stay parallel and the same distance apart on every piece.
+        </p>
         <table className="grid">
           <thead>
             <tr>
@@ -151,12 +136,12 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
             </tr>
           </thead>
           <tbody>
-            {VERT_KEYS.map((k) => {
-              const o = derived.vert[k];
+            {(['waistToUnderbust', 'waistToUpperHip'] as const).map((k) => {
+              const o = derived.vert[k] ?? (k === 'waistToUnderbust' ? Math.abs(offs.underbust) : offs.upperHip);
               const t = m.vert[k].target != null ? m.vert[k].target! + m.vert[k].ease : null;
               return (
                 <tr key={k}>
-                  <td>{VERT_LABEL[k]}</td>
+                  <td>{k === 'waistToUnderbust' ? 'Waist → underbust (cup start): how far above the waist' : 'Waist → upper hip: how far below the waist the upper hip is'}</td>
                   <td>{fmt(o)}</td>
                   <MeasureCells v={m.vert[k]} on={(v) => setM({ vert: { ...m.vert, [k]: v } })} />
                   <td>{t != null && o ? `×${(t / o).toFixed(3)}` : '—'}</td>
@@ -166,6 +151,13 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
             })}
           </tbody>
         </table>
+        {result?.verts.find((v) => v.key === 'waistToHip') && (
+          <p className="muted">
+            Hip line: {fmt(result.verts.find((v) => v.key === 'waistToHip')!.original)} below the waist on the pattern →{' '}
+            {fmt(result.verts.find((v) => v.key === 'waistToHip')!.achieved)} after resizing (follows the upper-hip factor).
+          </p>
+        )}
+        <p className="muted">The positions of the lines on the original pattern are set in tab 1 (drag them on any piece).</p>
       </section>
 
       <section className="card">

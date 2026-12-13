@@ -114,19 +114,22 @@ export function solve(project: Project): SolveResult {
     const inp = m.circ[k];
     C1[k] = inp.target != null && inp.target > 0 ? inp.target + inp.ease : C0[k]!;
   }
-  // vertical factors measured at centre front (left seam of first piece)
+  // vertical factors measured at centre front (left seam of the first piece):
+  //  - above the waist: waist → underbust (cup start)
+  //  - below the waist: waist → upper hip; the hip line and the bottom edge follow the same factor
   const cf = preps[0];
   const wCF = lineOf(cf, 'waist').L;
-  const v: Partial<Record<LineKey, number>> = {};
   const vertOrig: Partial<Record<VertKey, number>> = {};
   for (const vk of VERT_KEYS) {
     const lk = VERT_LINE[vk];
-    if (!keys.includes(lk)) continue;
-    const o = Math.abs(lineOf(cf, lk).L.y - wCF.y);
-    vertOrig[vk] = o;
-    const inp = m.vert[vk];
-    v[lk] = inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
+    if (keys.includes(lk)) vertOrig[vk] = Math.abs(lineOf(cf, lk).L.y - wCF.y);
   }
+  const offs = project.lineOffsets;
+  const patUb = vertOrig.waistToUnderbust ?? Math.abs(offs?.underbust ?? 0);
+  const patUh = vertOrig.waistToUpperHip ?? Math.abs(offs?.upperHip ?? 0);
+  const factor = (inp: { target: number | null; ease: number }, o: number) =>
+    inp.target != null && inp.target > 0 && o > 0.1 ? (inp.target + inp.ease) / o : 1;
+  const v = { above: factor(m.vert.waistToUnderbust, patUb), below: factor(m.vert.waistToUpperHip, patUh) };
 
   // ---- distribution of additions over seams
   const weights = Array.from({ length: Math.max(0, n - 1) }, (_, s) => Math.max(0, m.seamWeights[s] ?? 1));
@@ -258,13 +261,13 @@ export function solve(project: Project): SolveResult {
     if (vertOrig[vk] == null) continue;
     const c0 = corset[0];
     const ach = Math.abs(lineOf(c0, lk).L.y - lineOf(c0, 'waist').L.y);
-    const inp = m.vert[vk];
+    const f = vk === 'waistToUnderbust' ? v.above : v.below;
     verts.push({
       key: vk,
       original: vertOrig[vk]!,
-      target: inp.target != null && inp.target > 0 ? inp.target + inp.ease : vertOrig[vk]!,
+      target: vertOrig[vk]! * f,
       achieved: ach,
-      factor: v[lk] ?? 1,
+      factor: f,
     });
   }
   const seams: SeamReport[] = [];

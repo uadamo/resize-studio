@@ -1,6 +1,6 @@
 import type { Anchor, Corners, LineKey, Piece } from '../model/types';
 import { dist, isStraightC, lengthC, mul, norm, sub, type Vec } from './geom';
-import { clampedSpline, pchip } from './interp';
+import { clampedSpline } from './interp';
 import {
   straightenNearlyStraight,
   cubicBetween,
@@ -142,7 +142,8 @@ const pos = (o: Anchor[], id: string): Vec => {
 
 export interface DeformParams {
   add: Partial<Record<LineKey, { aL: number; aR: number }>>; // horizontal cm added at the left / right seam
-  v: Partial<Record<LineKey, number>>; // vertical factor for the distance between waist and this line
+  /** vertical factors: distances above the waist are multiplied by `above`, below the waist by `below` */
+  v: { above: number; below: number };
 }
 
 export interface Field {
@@ -157,10 +158,9 @@ export function buildField(prep: Prepared, params: DeformParams): Field {
   for (let i = 1; i < ls.length; i++) if (ls[i].y - ls[i - 1].y < 1e-3) ls[i].y = ls[i - 1].y + 1e-3;
   const ys = ls.map((e) => e.y);
   const S: number[] = [],
-    T: number[] = [],
-    Y: number[] = [];
+    T: number[] = [];
   const yw = prep.waistY;
-  for (const { l, y } of ls) {
+  for (const { l } of ls) {
     const a = params.add[l.key] ?? { aL: 0, aR: 0 };
     const w = l.R.x - l.L.x;
     let s: number, t: number;
@@ -173,12 +173,32 @@ export function buildField(prep: Prepared, params: DeformParams): Field {
     }
     S.push(s);
     T.push(t);
-    const v = l.key === 'waist' ? 1 : params.v[l.key] ?? 1;
-    Y.push(yw + v * (y - yw));
   }
   const Si = clampedSpline(ys, S),
-    Ti = clampedSpline(ys, T),
-    Yi = pchip(ys, Y, 1);
+    Ti = clampedSpline(ys, T);
+  // vertical: y' = waist + above·(y − waist) above the waist and below·(y − waist) below it, blended
+  // smoothly (C¹) within ±δ of the waist so curves crossing the waist get no kink.
+  const others = ls.filter((e) => e.l.key !== 'waist').map((e) => Math.abs(e.y - yw));
+  const delta = Math.max(0.05, Math.min(1, 0.4 * Math.min(...others, 10)));
+  const { above: vA, below: vB } = params.v;
+  // blend g(u) = δ·G(u/δ) with G(-1)=G'(-1)=0, G(0)=0, G(1)=1, G'(1)=1 → G(s) = s/2 + 3s²/4 − s⁴/4:
+  // the waist stays exactly in place and every line beyond ±δ is placed exactly.
+  const Yi = {
+    f: (y: number) => {
+      const u = y - yw;
+      if (u <= -delta) return yw + vA * u;
+      if (u >= delta) return yw + vB * u;
+      const t = u / delta;
+      return yw + vA * u + (vB - vA) * delta * (t / 2 + (3 * t * t) / 4 - (t * t * t * t) / 4);
+    },
+    df: (y: number) => {
+      const u = y - yw;
+      if (u <= -delta) return vA;
+      if (u >= delta) return vB;
+      const t = u / delta;
+      return vA + (vB - vA) * (0.5 + 1.5 * t - t * t * t);
+    },
+  };
   return {
     map: (p) => ({ x: Si.f(p.y) * p.x + Ti.f(p.y), y: Yi.f(p.y) }),
     jac: (p) => [Si.f(p.y), Si.df(p.y) * p.x + Ti.df(p.y), 0, Yi.df(p.y)],

@@ -60,3 +60,28 @@ describe('sizing', () => {
     console.log(breastModel({ band: 70, cup: 2 }), sc);
   });
 });
+
+describe('vertical lengths', () => {
+  it('waist stays fixed; below the waist only the upper-hip distance matters', () => {
+    for (const t of [6, 8, 10, 14]) {
+      const p = demoProject();
+      p.m.vert.waistToUpperHip.target = t;
+      const r = solve(p);
+      const uh = r.verts.find((v) => v.key === 'waistToUpperHip')!;
+      const hip = r.verts.find((v) => v.key === 'waistToHip')!;
+      expect(uh.achieved).toBeCloseTo(t, 6);
+      expect(hip.achieved).toBeCloseTo((hip.original * t) / uh.original, 6);
+      for (const c of r.corset) {
+        const w = c.lines.find((l) => l.key === 'waist')!;
+        const w0 = c.origLines.find((l) => l.key === 'waist')!;
+        expect(w.L.y).toBeCloseTo(w0.L.y, 9);
+        // every line is horizontal and the same distance from the waist on every piece
+        for (const l of c.lines) {
+          expect(l.L.y).toBeCloseTo(l.R.y, 6);
+          const ref = r.corset[0].lines.find((x) => x.key === l.key)!;
+          expect(l.L.y - w.L.y).toBeCloseTo(ref.L.y - r.corset[0].lines.find((x) => x.key === 'waist')!.L.y, 6);
+        }
+      }
+    }
+  });
+});

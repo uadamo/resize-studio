@@ -6,6 +6,7 @@ import {
   LINE_LABEL,
   type Anchor,
   type LineKey,
+  type LineOffsets,
   type Piece,
   type Project,
   type Range,
@@ -25,9 +26,8 @@ import {
   splitSegment,
 } from '../engine/outline';
 import { add, dist, len, mul, norm, sub, type Vec } from '../engine/geom';
-import { compose, flipXAbout, rotationAbout, scaleAbout, transformPiece, withDefaults } from '../model/normalize';
+import { compose, flipXAbout, lineOffsetsOf, rotationAbout, scaleAbout, transformPiece, waistYOf, withDefaults } from '../model/normalize';
 import { importSvg } from '../io/svgImport';
-import { defaultLines } from '../model/defaults';
 
 type Kind = 'corset' | 'cup';
 type Tool = 'select' | 'pen' | 'image' | 'align' | 'calibrate' | 'measure' | 'hand';
@@ -43,7 +43,7 @@ type DragState =
   | { k: 'anchor'; id: string; off: Vec }
   | { k: 'hin' | 'hout'; id: string }
   | { k: 'newHandle'; id: string }
-  | { k: 'lineL' | 'lineR' | 'lineBody'; key: LineKey; startY: number; orig: { yL: number; yR: number } }
+  | { k: 'line'; key: LineKey; startY: number; orig: number }
   | { k: 'image'; start: Vec; m: number[] };
 
 export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
@@ -64,6 +64,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
     if (!list.find((p) => p.id === selPiece)) setSelPiece(list[0]?.id ?? null);
   }, [list, selPiece]);
 
+  const offsets = lineOffsetsOf(project);
   const rawPiece = list.find((p) => p.id === selPiece) ?? null;
   const piece = useMemo(() => (rawPiece && kind === 'corset' ? withDefaults(rawPiece, project) : rawPiece), [rawPiece, kind, project]);
   const pieceIndex = list.findIndex((p) => p.id === selPiece);
@@ -242,9 +243,10 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
       }
       if (k === 'lineL' || k === 'lineR' || k === 'lineBody') {
         const key = el!.getAttribute('data-key') as LineKey;
-        const rl = piece.lines[key]!;
         pushHistory();
-        drag.current = { k, key, startY: p.y, orig: { ...rl } };
+        // the waist is placed per piece; all other lines keep one shared distance from the waist
+        const orig = key === 'waist' ? (waistYOf(piece) ?? 0) : offsets[key as keyof LineOffsets];
+        drag.current = { k: 'line', key, startY: p.y, orig };
         return true;
       }
     }
@@ -303,12 +305,10 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
           return { ...a, hout: h, hin: mul(h, -1), smooth: true };
         }),
       }));
-    } else if (d.k === 'lineL' || d.k === 'lineR' || d.k === 'lineBody') {
-      const dy = p.y - d.startY;
-      const v = { ...d.orig };
-      if (d.k !== 'lineR') v.yL = d.orig.yL + dy;
-      if (d.k !== 'lineL') v.yR = d.orig.yR + dy;
-      updatePiece((pc) => ({ ...pc, lines: { ...pc.lines, [d.key]: v } }));
+    } else if (d.k === 'line') {
+      const v = d.orig + (p.y - d.startY);
+      if (d.key === 'waist') updatePiece((pc) => ({ ...pc, waistY: v }));
+      else setProject({ ...project, lineOffsets: { ...offsets, [d.key]: v } });
     } else if (d.k === 'image') {
       const dx = p.x - d.start.x,
         dy = p.y - d.start.y;
@@ -385,15 +385,12 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
     commit((pc) => {
       if (kindT === 'flip') {
         const t = transformPiece(pc, flipXAbout(c.x));
-        const lines: Piece['lines'] = {};
-        const eff = withDefaults(pc, project);
-        for (const k of LINE_KEYS) if (eff.lines[k]) lines[k] = { yL: eff.lines[k]!.yR, yR: eff.lines[k]!.yL };
-        const co = eff.corners;
-        return { ...t, lines, corners: co ? { tl: co.tr, tr: co.tl, bl: co.br, br: co.bl } : undefined };
+        const co = withDefaults(pc, project).corners;
+        return { ...t, corners: co ? { tl: co.tr, tr: co.tl, bl: co.br, br: co.bl } : undefined };
       }
       const deg = kindT === 'rot90' ? 90 : kindT === 'rot-90' ? -90 : kindT === 'rot1' ? 0.5 : -0.5;
       const t = transformPiece(pc, rotationAbout(deg, c));
-      if (Math.abs(deg) === 90) return { ...t, corners: undefined, lines: defaultLines(t.outline, project.m.upperHipOffset) };
+      if (Math.abs(deg) === 90) return { ...t, corners: undefined, waistY: undefined, lines: {} };
       return t;
     });
   };
@@ -812,28 +809,41 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
           {kind === 'corset' && (
             <>
               <h4>Reference lines</h4>
-              <p className="muted">Drag a line (or its end squares) on the canvas. Hollow squares are ghost points beyond the piece.</p>
+              <p className="muted">
+                Lines are always horizontal and the same distance apart on every piece. Drag the <b>waist</b> to place it on this
+                piece; dragging any other line moves it on <b>all</b> pieces. Hollow squares are ghost points beyond the piece.
+              </p>
               <table className="mini">
                 <thead>
                   <tr>
                     <th />
-                    <th>y left</th>
-                    <th>y right</th>
+                    <th>position</th>
                     <th>length</th>
                   </tr>
                 </thead>
                 <tbody>
                   {enabledKeys.map((k) => {
                     const g = lineGeo(k);
-                    const rl = piece.lines[k];
                     return (
                       <tr key={k}>
                         <td style={{ color: LINE_COLOR[k] }}>{LINE_LABEL[k]}</td>
                         <td>
-                          <NumIn v={rl?.yL ?? 0} on={(v) => commit((p) => ({ ...p, lines: { ...p.lines, [k]: { yL: v, yR: rl?.yR ?? v } } }))} />
-                        </td>
-                        <td>
-                          <NumIn v={rl?.yR ?? 0} on={(v) => commit((p) => ({ ...p, lines: { ...p.lines, [k]: { yR: v, yL: rl?.yL ?? v } } }))} />
+                          {k === 'waist' ? (
+                            <>
+                              y <NumIn v={waistYOf(piece) ?? 0} on={(v) => commit((p) => ({ ...p, waistY: v }))} />
+                            </>
+                          ) : (
+                            <>
+                              <NumIn
+                                v={Math.abs(offsets[k as keyof LineOffsets])}
+                                on={(v) => {
+                                  pushHistory();
+                                  setProject({ ...project, lineOffsets: { ...offsets, [k]: k === 'underbust' ? -Math.abs(v) : Math.abs(v) } });
+                                }}
+                              />{' '}
+                              cm {k === 'underbust' ? 'above' : 'below'} waist
+                            </>
+                          )}
                         </td>
                         <td>{g ? dist(g.L.pt, g.R.pt).toFixed(2) : '—'}</td>
                       </tr>
@@ -841,7 +851,7 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
                   })}
                 </tbody>
               </table>
-              <button onClick={() => commit((p) => ({ ...p, lines: defaultLines(p.outline, project.m.upperHipOffset) }))}>Reset lines</button>
+              <button onClick={() => commit((p) => ({ ...p, waistY: undefined, lines: {} }))}>Reset waist position</button>
 
               <h4>Cup line</h4>
               {piece.cupLine ? (
