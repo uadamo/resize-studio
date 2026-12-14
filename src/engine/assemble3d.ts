@@ -1310,11 +1310,14 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
 
 /**
  * The sewn cup in space, like fabric in garment software: starting from its pieces laid on the breast, every piece
- * keeps its pattern size (mesh edges hold their lengths) and resists bending a little, the seams stay closed, the rim
+ * keeps its pattern size (mesh edges hold their lengths) and resists bending like stiffened fabric, the seams stay closed, the rim
  * stays on the cup line, and a gentle pressure from inside fills the cup out to the shape its pieces and seams make —
  * a round cup stays round, a pointed (bullet) cup comes to a point above the breast. With `onBreast` the cup can't sink
  * into the breast; without it the breast is ignored.
  */
+/** how firmly the draped cup resists bending: across neighbouring triangles, and along lines two cells long */
+const BEND = 0.5,
+  STIFF = 0.6;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1341,8 +1344,29 @@ function drape(
         if (o === undefined) {
           opposite.set(key, c);
           links.push([a, b, L(a, b), 1]);
-        } else links.push([o, c, L(o, c), 0.3]);
+        } else links.push([o, c, L(o, c), BEND]);
       }
+    // stiffening: longer bending links along straight lines through each point (a - b - c nearly in line on the
+    // pattern), so the cup bends in smooth, wide curves like stiffened fabric instead of creasing
+    const nb = g.pts.map(() => new Set<number>());
+    for (let k = 0; k < g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = g.tri[k + j],
+          b = g.tri[k + ((j + 1) % 3)];
+        nb[a].add(b);
+        nb[b].add(a);
+      }
+    nb.forEach((ns, b) => {
+      for (const a of ns)
+        for (const c of ns) {
+          if (a >= c || nb[a].has(c)) continue;
+          const ux = g.pts[a].x - g.pts[b].x,
+            uy = g.pts[a].y - g.pts[b].y,
+            wx = g.pts[c].x - g.pts[b].x,
+            wy = g.pts[c].y - g.pts[b].y;
+          if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.85) links.push([a, c, L(a, c), STIFF]);
+        }
+    });
     return { g, X: pc.X, V: pc.X.map((q) => surf(q, 0)), q: pc.X.map((q) => ({ ...q })), links };
   });
   const pinned = welds.filter((w) => w.target).map((w) => ({ vs: w.vs, t: surf(w.target!, 0) }));

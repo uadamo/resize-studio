@@ -24,8 +24,18 @@ function geometry(m: Mesh3, mirror: boolean) {
   g.computeVertexNormals();
   return g;
 }
-const lineObj = (pts: V3[], color: string, mirror: boolean) =>
-  new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
+const lineObj = (pts: V3[], color: string, mirror: boolean, label?: string) => {
+  const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(mirror ? -p.x : p.x, p.y, p.z))), new THREE.LineBasicMaterial({ color }));
+  if (label) l.userData.label = label;
+  return l;
+};
+/** what the pointer is over: the nearest labelled line close to the nearest surface, else that surface */
+function pick(hits: THREE.Intersection[]): THREE.Object3D | null {
+  const labelled = hits.filter((h) => h.object.userData.label);
+  const surf = labelled.find((h) => !(h.object instanceof THREE.Line));
+  const line = labelled.find((h) => h.object instanceof THREE.Line && (!surf || h.distance < surf.distance + 1.5));
+  return (line ?? surf)?.object ?? null;
+}
 
 const COMMON_COLORS = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb', '#be123c'];
 const lineColor = (a: { cupInfo?: { lines: { label: string }[] } }, label: string) => COMMON_COLORS[Math.max(0, (a.cupInfo?.lines ?? []).findIndex((l) => l.label === label)) % COMMON_COLORS.length];
@@ -41,6 +51,7 @@ export default function Corset3D({ project, result, error }: Props) {
   const [wire, setWire] = useState(false);
   const [onBreast, setOnBreast] = useState(true);
   const [original, setOriginal] = useState(false);
+  const tip = useRef<HTMLDivElement>(null);
   const view = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; group: THREE.Group; framed: boolean } | null>(null);
 
   const gap = useMemo(() => {
@@ -101,7 +112,42 @@ export default function Corset3D({ project, result, error }: Props) {
       raf = requestAnimationFrame(loop);
     };
     loop();
+    // hover: name the cup piece, cup line or corset piece under the pointer
+    const ray = new THREE.Raycaster();
+    ray.params.Line = { threshold: 0.4 };
+    let lit: THREE.Mesh | null = null;
+    let pending = 0;
+    const light = (o: THREE.Object3D | null) => {
+      if (lit && lit !== o) (lit.material as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+      lit = o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial ? o : null;
+      if (lit) (lit.material as THREE.MeshStandardMaterial).emissive.setHex(0x2a1a14);
+    };
+    const hide = () => {
+      light(null);
+      if (tip.current) tip.current.style.display = 'none';
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.buttons) return hide();
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(() => {
+        const r = renderer.domElement.getBoundingClientRect();
+        ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+        const o = pick(ray.intersectObjects(group.children, false));
+        const t = tip.current;
+        if (!o || !t) return hide();
+        light(o);
+        t.textContent = o.userData.label;
+        t.style.display = 'block';
+        t.style.left = `${e.clientX - r.left + 14}px`;
+        t.style.top = `${e.clientY - r.top + 12}px`;
+      });
+    };
+    renderer.domElement.addEventListener('pointermove', onMove);
+    renderer.domElement.addEventListener('pointerleave', hide);
     return () => {
+      cancelAnimationFrame(pending);
+      renderer.domElement.removeEventListener('pointermove', onMove);
+      renderer.domElement.removeEventListener('pointerleave', hide);
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
@@ -131,11 +177,13 @@ export default function Corset3D({ project, result, error }: Props) {
     for (const mirror of halves) {
       asm.pieces.forEach((p, i) => {
         const mat = new THREE.MeshStandardMaterial({ color: FABRIC[i % 2], roughness: 0.85, side: THREE.DoubleSide, wireframe: wire, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-        g.add(new THREE.Mesh(geometry(p.mesh, mirror), mat));
+        const mesh = new THREE.Mesh(geometry(p.mesh, mirror), mat);
+        mesh.userData.label = p.name;
+        g.add(mesh);
         g.add(lineObj(p.outline, '#5b4a42', mirror));
       });
-      if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror));
-      if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror));
+      if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror, `${LINE_LABEL[l.key]} line`));
+      if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror, asm.cupPieces.length ? 'Cup line (rim sewn here)' : 'Cup line'));
       if (showCup && asm.cupPieces.length) {
         // the breast is see-through and drawn first; the cup pieces are drawn over it so it never shows through them
         if (onBreast) {
@@ -147,10 +195,11 @@ export default function Corset3D({ project, result, error }: Props) {
           const mat = new THREE.MeshStandardMaterial({ color: CUP_FABRIC[i % CUP_FABRIC.length], roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 1 });
           const mesh = new THREE.Mesh(geometry(cp.mesh, mirror), mat);
           mesh.renderOrder = 2;
+          mesh.userData.label = cp.name;
           g.add(mesh);
           g.add(lineObj(cp.outline, '#5b4a42', mirror));
         });
-        asm.commonLines.forEach((l) => l.pts.length > 1 && g.add(lineObj(l.pts, lineColor(asm, l.label), mirror)));
+        asm.commonLines.forEach((l) => l.pts.length > 1 && g.add(lineObj(l.pts, lineColor(asm, l.label), mirror, l.label)));
       } else if (showCup && asm.cup) {
         const mat = new THREE.MeshStandardMaterial({ color: '#f3e6df', roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 0.95 });
         g.add(new THREE.Mesh(geometry(asm.cup, mirror), mat));
@@ -226,7 +275,9 @@ export default function Corset3D({ project, result, error }: Props) {
         <button onClick={resetView}>Reset view</button>
       </div>
       {error && <div className="warn">{error}</div>}
-      <div className="view3d-canvas" ref={host} />
+      <div className="view3d-canvas" ref={host}>
+        <div className="view3d-tip" ref={tip} />
+      </div>
       {asm?.cupInfo && (asm.cupInfo.rimOrder.length > 0 || asm.cupInfo.lines.length > 0) && (
         <div className="view3d-assembly">
           <b>Cup assembly</b>
@@ -248,7 +299,7 @@ export default function Corset3D({ project, result, error }: Props) {
         <div className="view3d-info">
           <span>
             {original && <b>Original pattern: the pieces as drawn, before resizing, with the breast for the pattern's own cup size. </b>}
-            Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast sits on the cup line and holds the average measured volume for the bra size, in a natural teardrop shape (full below the nipple, sloping above it). The cup pieces are sewn together along their common lines, with the rim on the cup line, and the cup then takes the shape its pieces make, like stiffened fabric filled out from inside: a round cup stays round, a pointed (bullet) cup stands to a point. With Breast on, the breast holds the cup out as a guide (a cup too small for it shows the breast through it); with Breast off the cup stands on its own. If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
+            Drag to turn, scroll to zoom, right-drag to pan; point at a piece or line to see its name. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast sits on the cup line and holds the average measured volume for the bra size, in a natural teardrop shape (full below the nipple, sloping above it). The cup pieces are sewn together along their common lines, with the rim on the cup line, and the cup then takes the shape its pieces make, like stiffened fabric filled out from inside: a round cup stays round, a pointed (bullet) cup stands to a point. With Breast on, the breast holds the cup out as a guide (a cup too small for it shows the breast through it); with Breast off the cup stands on its own. If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
           </span>
           {asm.girth.length > 0 && (
             <span className="view3d-girth">
