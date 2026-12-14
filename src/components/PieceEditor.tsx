@@ -1068,13 +1068,16 @@ export function PieceEditor({ project, kind, setProject, pushHistory }: Props) {
               ))}
               {(() => {
                 const cps = project.cupPieces.filter((cp) => cp.outline.length > 2);
-                const topo = cupTopology(cps.map((cp) => ({ piece: cp, o: cp.outline })));
+                const topo = cupTopology(
+                  cps.map((cp) => ({ piece: cp, o: cp.outline })),
+                  project.pieces.filter((pc) => pc.cupLine).map((pc) => ({ o: pc.outline, range: pc.cupLine! })),
+                );
                 if (!topo.lines.length && topo.rim.length < 2) return null;
                 const nm = (pi: number) => cps[pi].name;
                 return (
                   <div className="muted common-lines">
                     <div>
-                      <b>How the cup goes together</b> (from the start and end of each edge):
+                      <b>How the cup goes together</b> (from which side of each edge its piece lies on):
                     </div>
                     {topo.lines.map((l) => {
                       const sum = (k: 0 | 1) => l.sides[k].reduce((t, e) => t + e.len, 0);

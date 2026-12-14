@@ -3,7 +3,7 @@ import { demoProject } from '../../model/defaults';
 import { solve } from '../solve';
 import { assemble, type V3 } from '../assemble3d';
 import { cupTopology } from '../../model/cupTopology';
-import { shortRange } from '../outline';
+import { reverseRange, shortRange } from '../outline';
 import type { Anchor, Piece } from '../../model/types';
 
 const poly = (pfx: string, pts: [number, number][]): Anchor[] =>
@@ -51,8 +51,14 @@ const minDist = (p: V3, pl: V3[]) => Math.min(...pl.map((q) => Math.hypot(p.x - 
 
 describe('cup assembly', () => {
   const cups = threePieceCup();
-  it('works out the joins and the rim order from start and end points', () => {
-    const t = cupTopology(cups.map((piece) => ({ piece, o: piece.outline })));
+  const bed = demoProject()
+    .pieces.filter((p) => p.cupLine)
+    .map((p) => ({ o: p.outline, range: p.cupLine! }));
+  it('works out the joins and the rim order from which side of each edge its piece lies on', () => {
+    const t = cupTopology(
+      cups.map((piece) => ({ piece, o: piece.outline })),
+      bed,
+    );
     expect(t.notes).toEqual([]);
     const cs = t.lines.find((l) => l.label === 'center seam')!;
     expect(cs.resolved).toBe(true);
@@ -101,14 +107,39 @@ describe('cup pieces hung from each other', () => {
   });
 });
 
-describe('rims marked the other way round', () => {
-  it('turns a rim round when that is the only way the rims join up, and says so', () => {
+describe('edges marked the other way round', () => {
+  it('joins the pieces the same way whichever way their edges were marked', () => {
+    const bed = demoProject()
+      .pieces.filter((p) => p.cupLine)
+      .map((p) => ({ o: p.outline, range: p.cupLine! }));
+    const summary = (cups: Piece[]) => {
+      const t = cupTopology(
+        cups.map((piece) => ({ piece, o: piece.outline })),
+        bed,
+      );
+      const key = (pi: number, id: string) => t.pointKey(pi, id);
+      return {
+        notes: t.notes,
+        rim: t.rim.map((e) => cups[e.pi].name),
+        // which points end up joined
+        joined: cups.flatMap((c, pi) => c.outline.map((a) => [`${c.id}:${a.id}`, key(pi, a.id)])).reduce(
+          (m, [id, k]) => ({ ...m, [k]: [...(m[k] ?? []), id].sort() }),
+          {} as Record<string, string[]>,
+        ),
+      };
+    };
     const cups = threePieceCup();
-    const u = cups[2];
-    cups[2] = { ...u, rim: { from: u.rim!.to, to: u.rim!.from, ...(u.rim!.back ? {} : { back: true }) } };
-    const t = cupTopology(cups.map((piece) => ({ piece, o: piece.outline })));
-    expect(t.rimResolved).toBe(true);
-    expect(t.rim.map((e) => cups[e.pi].name)).toEqual(['Cup piece 3', 'Cup inner', 'Cup outer']);
-    expect(t.notes.some((n) => n.includes('Cup piece 3') && n.includes('turned round'))).toBe(true);
+    const turned = cups.map((c) => ({ ...c, rim: reverseRange(c.rim!), cupSeams: c.cupSeams!.map((s) => ({ ...s, range: reverseRange(s.range) })) }));
+    // and only cup piece 3's middle seam the other way round (a twisted seam in garment software)
+    const one = cups.map((c) => (c.id === 'u' ? { ...c, cupSeams: c.cupSeams!.map((s) => ({ ...s, range: reverseRange(s.range) })) } : c));
+    const a = summary(cups);
+    expect(a.notes).toEqual([]);
+    expect(a.rim).toEqual(['Cup piece 3', 'Cup inner', 'Cup outer']);
+    const groups = (x: ReturnType<typeof summary>) => Object.values(x.joined).map((g) => g.join(',')).sort();
+    for (const b of [summary(turned), summary(one)]) {
+      expect(b.notes).toEqual([]);
+      expect(b.rim).toEqual(a.rim);
+      expect(groups(b)).toEqual(groups(a));
+    }
   });
 });

@@ -733,9 +733,16 @@ const ptAt = (pl: Vec[], f: number): Vec => {
  * body surface), and every other point goes out from its nearest point on the edge, in the direction the piece has
  * there once the edge is turned to lie along its target, for its distance from the edge (measured on the surface).
  */
-function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf, side?: { centroid: Vec; away: Vec }): (p: Vec) => Vec {
+function hanger(
+  edge: Vec[],
+  target: (f: number) => Vec,
+  surf: Surf,
+  side?: { centroid: Vec; away: Vec },
+  forceSx?: number,
+): ((p: Vec) => Vec) & { sx: number } {
   // best rotation of the edge (pattern y points down, the body's h up) onto its target; the piece may be used either
-  // way up (cups are cut in mirrored pairs), chosen so that the piece lies away from `side.away`
+  // way up (cups are cut in mirrored pairs), chosen so that the piece lies away from `side.away` — or, once that is
+  // known for the cup, the way all its pieces are used (`forceSx`: they are all drawn the same way up)
   const K = 24;
   const B = Array.from({ length: K + 1 }, (_, k) => target(k / K));
   const cb = { x: B.reduce((t, q) => t + q.x, 0) / B.length, y: B.reduce((t, q) => t + q.y, 0) / B.length };
@@ -780,6 +787,8 @@ function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf, side?: { ce
     };
     f = d(f1) >= d(f2) ? f1 : f2;
   }
+  if (forceSx) f = forceSx > 0 ? f1 : f2;
+  const sxUsed = f === f1 ? 1 : -1;
   // Each point goes out from the edge's target, from a smoothly blended position along the edge (a plain nearest point
   // jumps on the inside of a curved edge and would fold the piece), towards where the turned piece puts it, for its
   // distance measured on the surface.
@@ -807,7 +816,7 @@ function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf, side?: { ce
       t = x - k;
     return { x: Ts[k].x + (Ts[k + 1].x - Ts[k].x) * t, y: Ts[k].y + (Ts[k + 1].y - Ts[k].y) * t };
   };
-  return (p) => {
+  const fn = (p: Vec) => {
     const c = closest(edge, p);
     if (c.d < 1e-6) return target(c.f);
     let sw = 0,
@@ -826,6 +835,7 @@ function hanger(edge: Vec[], target: (f: number) => Vec, surf: Surf, side?: { ce
     if (L < 1e-9) return b;
     return march(b, { x: dx / L, y: dy / L }, L, surf);
   };
+  return Object.assign(fn, { sx: sxUsed });
 }
 const plLen = (pl: Vec[]) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pl[i - 1].x, p.y - pl[i - 1].y) : 0), 0);
 
@@ -855,7 +865,11 @@ function placeCupPieces(
 ): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
   type CR = (typeof r.cups)[number];
   const cups = r.cups;
-  const topo = cupTopology(cups.map((c) => ({ piece: c.piece, o: c.out })));
+  const bed = r.corset.filter((c) => c.cupLine && indexOfId(c.out, c.cupLine.from) >= 0 && indexOfId(c.out, c.cupLine.to) >= 0).map((c) => ({ o: c.out, range: c.cupLine! }));
+  const topo = cupTopology(
+    cups.map((c) => ({ piece: c.piece, o: c.out })),
+    bed,
+  );
   const plOf = (pi: number, range: Range): Vec[] => {
     const o = cups[pi].out;
     const ids = rangeIds(o, range);
@@ -889,14 +903,25 @@ function placeCupPieces(
   };
   const base: ((p: Vec) => Vec)[] = [];
   const hungBy: number[] = cups.map(() => 0); // length of the edge the piece hangs from
+  const rimOf: (number | undefined)[] = [];
+  let sxVote = 0;
   cups.forEach((c, pi) => {
     let best = -1;
     rims.forEach((s, k) => {
       if (s.pi === pi && (best < 0 || rLen[k] > rLen[best])) best = k;
     });
     if (best < 0) return;
-    base[pi] = hanger(rims[best].pl, (f) => rimAt(best, f), surf, { centroid: centroid(c), away: below });
+    rimOf[pi] = best;
+    const h = hanger(rims[best].pl, (f) => rimAt(best, f), surf, { centroid: centroid(c), away: below });
+    base[pi] = h;
     hungBy[pi] = rLen[best];
+    sxVote += h.sx * rLen[best];
+  });
+  // all pieces are drawn the same way up, so they are all used the same way up: the way most of the rim hangs
+  const cupSx = sxVote >= 0 ? 1 : -1;
+  cups.forEach((_, pi) => {
+    const k = rimOf[pi];
+    if (k != null && (base[pi] as { sx?: number }).sx !== cupSx) base[pi] = hanger(rims[k].pl, (f) => rimAt(k, f), surf, undefined, cupSx);
   });
   type Side = { pi: number; range: Range; pl: Vec[]; len: number }[];
   const sides = topo.lines
@@ -945,6 +970,7 @@ function placeCupPieces(
             },
             surf,
             { centroid: centroid(cups[e.pi]), away: awayC },
+            cupSx,
           );
           hungBy[e.pi] = e.len;
           good[e.pi] = true;

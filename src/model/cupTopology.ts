@@ -1,17 +1,21 @@
 import type { Anchor, Piece, Range } from './types';
-import { rangeLength, reverseRange, rimRanges } from '../engine/outline';
+import { flattenOutline, rangeLength, reverseRange, rimRanges, signedArea } from '../engine/outline';
 import { commonEdges, sidesOf } from './commonLines';
 
 /**
- * How the cup pieces go together, worked out from their common lines and rims, using where each edge starts and ends.
+ * How the cup pieces go together, worked out from their common lines and rims and from which side of each edge its
+ * piece lies on — as in garment software, where a seam that would put both pieces on the same side is "twisted".
  *
- * - A line with two edges joins them start to start and end to end.
- * - A line with more edges has two sides; on each side the edges follow one another, each starting where the previous
- *   one ends (those points are joined first by other lines, e.g. two lower pieces' top edges meet where their side
- *   seam ends). The two sides are then joined start to start and end to end, so the middle points disappear into one
- *   line.
- * - The rims follow one another the same way (each starting where the previous one ends) and make one rim, which is
- *   sewn to the corset's cup line from its centre front end.
+ * All pieces are drawn the same way up (right side of the fabric facing), so along any edge its piece lies on a known
+ * side. Two pieces sewn together lie on opposite sides of their seam, and all the cup pieces lie on the same side of the
+ * rim. This decides which ends of the edges meet, so the direction an edge was marked in doesn't matter:
+ *
+ * - A line with two edges joins them so their pieces end up on opposite sides.
+ * - A line with more edges has two sides; on each side the edges follow one another (those points are joined first by
+ *   other lines, e.g. two lower pieces' top edges meet where their side seam ends), with their pieces on the same side.
+ *   The two sides are then joined so their pieces are on opposite sides, and the middle points disappear into one line.
+ * - The rims follow one another the same way into one rim, which is sewn to the corset's cup line (the cup on the other
+ *   side of it from the corset), starting at its centre front end.
  */
 
 export interface EdgeRef {
@@ -22,14 +26,14 @@ export interface EdgeRef {
 }
 export interface CupJoin {
   label: string;
-  /** the two sides, each an ordered chain of edges; joined start to start */
+  /** the two sides, each an ordered chain of edges; joined start to start (the sides' pieces on opposite sides) */
   sides: [EdgeRef[], EdgeRef[]];
   /** false when the order or the sides had to be guessed */
   resolved: boolean;
 }
 export interface CupTopology {
   lines: CupJoin[];
-  /** all rim edges in order, from the start of the cup's rim */
+  /** all rim edges in order, from the centre front end of the cup line (when the cup line is given) */
   rim: { pi: number; range: Range; len: number }[];
   rimResolved: boolean;
   /** canonical key of a piece's anchor: equal keys are joined points */
@@ -37,7 +41,27 @@ export interface CupTopology {
   notes: string[];
 }
 
-export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopology {
+/** which side of its edges a piece lies on: 1 when walking the outline forward keeps the piece on one side */
+const windingOf = (o: Anchor[]) => (signedArea(flattenOutline(o, 0.2)) >= 0 ? 1 : -1);
+
+/**
+ * Whether the corset's cup line, walked with the corset on the same side as the cup pieces are on their rims' canonical
+ * direction, runs from centre front (pattern x grows away from centre front on every corset piece).
+ */
+export function bedRunsFromCF(bed: { o: Anchor[]; range: Range }[]): boolean | undefined {
+  let vote = 0;
+  for (const { o, range } of bed) {
+    const a = o.find((q) => q.id === range.from),
+      b = o.find((q) => q.id === range.to);
+    if (!a || !b) continue;
+    const fwd = range.back ? -1 : 1; // +1 when the range follows the outline forward
+    const towardSide = b.x - a.x; // the range runs away from centre front when > 0
+    vote += Math.sign(towardSide) * fwd * windingOf(o) * rangeLength(o, range);
+  }
+  return vote ? vote > 0 : undefined;
+}
+
+export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[], bed?: { o: Anchor[]; range: Range }[]): CupTopology {
   const parent = new Map<string, string>();
   const find = (k: string): string => {
     let r = k;
@@ -59,6 +83,10 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
   const same = (pi: number, a: string, pj: number, b: string) => find(key(pi, a)) === find(key(pj, b));
   const notes: string[] = [];
   const has = (o: Anchor[], r: Range) => o.some((a) => a.id === r.from) && o.some((a) => a.id === r.to);
+  // every edge turned to run with its piece on the same side (the canonical direction)
+  const wind = pieces.map(({ o }) => windingOf(o));
+  const canon = (pi: number, r: Range): Range => ((r.back ? -1 : 1) * wind[pi] > 0 ? r : reverseRange(r));
+  const flip = (c: EdgeRef[]) => [...c].reverse().map((e) => ({ ...e, range: reverseRange(e.range) }));
 
   // points of one piece at the same place count as one point
   pieces.forEach(({ piece, o }, pi) => {
@@ -74,7 +102,7 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
   pieces.forEach(({ piece, o }, pi) => {
     for (const e of commonEdges(piece)) {
       if (!has(o, e.range)) continue;
-      byLabel.set(e.label, [...(byLabel.get(e.label) ?? []), { pi, label: e.label, range: e.range, len: rangeLength(o, e.range) }]);
+      byLabel.set(e.label, [...(byLabel.get(e.label) ?? []), { pi, label: e.label, range: canon(pi, e.range), len: rangeLength(o, e.range) }]);
     }
   });
 
@@ -89,8 +117,9 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
       lines.set(label, { label, sides: [es, []], resolved: false });
       notes.push(`"${label}" is marked on one edge only (${pieces[es[0].pi].piece.name}).`);
     } else if (es.length === 2) {
-      join([es[0]], [es[1]]);
-      lines.set(label, { label, sides: [[es[0]], [es[1]]], resolved: true });
+      const b = flip([es[1]]);
+      join([es[0]], b);
+      lines.set(label, { label, sides: [[es[0]], b], resolved: true });
     }
   }
   // chains: edges that follow one another (one ends where the next starts)
@@ -121,8 +150,9 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
       if (lines.has(label)) continue;
       const ch = chainsOf(es);
       if (ch.length === 2) {
-        join(ch[0], ch[1]);
-        lines.set(label, { label, sides: [ch[0], ch[1]], resolved: true });
+        const b = flip(ch[1]);
+        join(ch[0], b);
+        lines.set(label, { label, sides: [ch[0], b], resolved: true });
         progress = true;
       }
     }
@@ -135,7 +165,7 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
       es.map((e) => e.len),
       es.map(() => false),
     );
-    const sides: [EdgeRef[], EdgeRef[]] = [es.filter((_, i) => side[i] === 0), es.filter((_, i) => side[i] === 1)];
+    const sides: [EdgeRef[], EdgeRef[]] = [es.filter((_, i) => side[i] === 0), flip(es.filter((_, i) => side[i] === 1))];
     join(sides[0], sides[1]);
     lines.set(label, { label, sides, resolved: false });
     notes.push(
@@ -143,51 +173,32 @@ export function cupTopology(pieces: { piece: Piece; o: Anchor[] }[]): CupTopolog
     );
   }
 
-  // rims: one chain, each rim starting where the previous one ends
+  // rims: one chain, each rim starting where the previous one ends, all with the cup on the same side
   const rimEdges: EdgeRef[] = [];
   pieces.forEach(({ piece, o }, pi) => {
-    for (const r of rimRanges(piece)) if (has(o, r)) rimEdges.push({ pi, label: 'rim', range: r, len: rangeLength(o, r) });
+    for (const r of rimRanges(piece)) if (has(o, r)) rimEdges.push({ pi, label: 'rim', range: canon(pi, r), len: rangeLength(o, r) });
   });
   let rc = rimEdges.length ? chainsOf(rimEdges) : [];
-  // Rims that only join up when one of them runs the other way (e.g. a short rim marked from the wrong end): join them
-  // anyway, turning those around, and say so. The direction most of the rim runs (by length) is kept.
-  const flip = (c: EdgeRef[]) => [...c].reverse().map((e) => ({ ...e, range: reverseRange(e.range) }));
-  const head = (c: EdgeRef[]) => c[0],
-    tail = (c: EdgeRef[]) => c[c.length - 1];
-  const meets = (a: EdgeRef, ae: 'from' | 'to', b: EdgeRef, be: 'from' | 'to') => same(a.pi, a.range[ae], b.pi, b.range[be]);
+  // chains that meet end to start once other lines have joined more points
   for (let merged = true; merged && rc.length > 1; ) {
     merged = false;
     for (let i = 0; i < rc.length && !merged; i++)
       for (let j = 0; j < rc.length && !merged; j++) {
-        if (i === j) continue;
         const A = rc[i],
           B = rc[j];
-        let C: EdgeRef[] | undefined;
-        if (meets(tail(A), 'to', head(B), 'from')) C = [...A, ...B];
-        else if (meets(tail(A), 'to', tail(B), 'to')) C = [...A, ...flip(B)];
-        else if (meets(head(A), 'from', head(B), 'from')) C = [...flip(B), ...A];
-        if (C) {
-          rc = rc.filter((_, k) => k !== i && k !== j);
-          rc.push(C);
-          merged = true;
-        }
+        if (i === j || !same(A[A.length - 1].pi, A[A.length - 1].range.to, B[0].pi, B[0].range.from)) continue;
+        rc = rc.filter((_, k) => k !== i && k !== j);
+        rc.push([...A, ...B]);
+        merged = true;
       }
   }
   const rimResolved = rc.length <= 1;
-  if (rc.length === 1) {
-    const isFlipped = (e: EdgeRef) => !rimEdges.some((x) => x.pi === e.pi && x.range.from === e.range.from && x.range.to === e.range.to && !!x.range.back === !!e.range.back);
-    const flippedLen = rc[0].filter(isFlipped).reduce((t, e) => t + e.len, 0);
-    const total = rc[0].reduce((t, e) => t + e.len, 0);
-    if (flippedLen > total / 2) rc[0] = flip(rc[0]);
-    const turned = [...new Set(rc[0].filter(isFlipped).map((e) => pieces[e.pi].piece.name))];
-    if (turned.length)
-      notes.push(
-        `The rim of ${turned.join(', ')} runs the other way to the rest of the rim, so it was turned round to join up (rims follow one another, each starting where the previous one ends).`,
-      );
-  } else if (!rimResolved)
+  if (!rimResolved)
     notes.push(
-      `Couldn't join the rims into one line (${rc.map((c) => c.map((e) => pieces[e.pi].piece.name).join(' → ')).join(' | ')}): each rim should start where the previous one ends. Using them in this order.`,
+      `Couldn't join the rims into one line (${rc.map((c) => c.map((e) => pieces[e.pi].piece.name).join(' → ')).join(' | ')}): the rims should meet end to end where the pieces' seams meet. Using them in this order.`,
     );
+  // the cup lies on the other side of the cup line from the corset, so its rim runs the other way to the cup line
+  if (bed && bedRunsFromCF(bed)) rc = rc.reverse().map(flip);
   const rim = rc.flat().map((e) => ({ pi: e.pi, range: e.range, len: e.len }));
 
   return { lines: [...lines.values()], rim, rimResolved, pointKey: (pi, id) => find(key(pi, id)), notes };

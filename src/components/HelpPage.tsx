@@ -25,11 +25,12 @@ export function HelpPage() {
             every piece. A line can have several edges on one side. For example, "middle seam" can be the top edges of the two
             lower pieces and the bottom edge of the upper piece, and "side seam" the edge between the two lower pieces. The two
             sides of each line must be the same length (this is checked), and the 3D view joins the pieces along them. Every
-            rim and common-line edge has a start (dot) and an end (arrow); ⇄ swaps them. Start and end decide how pieces join:
-            on a line with one edge per side, start meets start and end meets end. On a line with several edges on one side,
-            those edges join end to start into one line (the middle points meet), whose outer start and end meet the other
-            side's start and end. The rims chain the same way into one rim, end to start, and that rim is sewn to the corset
-            cup line (centre front → front → side front) starting at centre front. "How the cup goes together" shows the result.
+            cup piece must be traced the same way up (right side of the fabric facing you, as on the pattern sheet, not mirrored).
+            Which ends of the edges meet then follows from the shapes, as in garment software: two pieces sewn together lie on
+            opposite sides of their seam (a seam that would put them on the same side is "twisted"), and all cup pieces lie on
+            the same side of the rim, opposite the corset. So the direction an edge is marked in (dot → arrow, ⇄) doesn't matter.
+            On a line with several edges on one side, those edges follow one another into one line (the middle points meet).
+            The rims follow one another into one rim, sewn to the corset cup line starting at centre front. "How the cup goes together" shows the result.
           </li>
           <li>
             <b>Measurements.</b> Enter the measurements you want, plus ease (negative for reduction). The pattern's own lengths are
