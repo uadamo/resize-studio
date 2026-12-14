@@ -1462,7 +1462,9 @@ const BEND = 0.9,
   /** across the seams: a little firmer than the fabric, like seam allowances pressed together */
   SEAM = 0.5,
   /** the foam evening out ripples and dents (per round; under 0.25 to stay stable) */
-  FAIR = 0.2;
+  FAIR = 0.2,
+  /** how firmly a dip in the cup is pushed back out (per round) */
+  FILL = 1;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1703,6 +1705,59 @@ function drape(
     for (const [key, n] of uses) if (n === 1) for (const v of key.split(',')) out[+v] = 1;
     return out;
   });
+  // ...and wider dips too: across each point, the points 1.2, 2.4 and 4.8 cm away on either side (in four directions)
+  // set the level it is held out to
+  const spans = meshes.map((m, pi) => {
+    const out: number[] = [];
+    if (!m) return out;
+    const pts = m.g.pts,
+      B = 0.6,
+      grid = new Map<string, number[]>();
+    pts.forEach((q, i) => {
+      const k = `${Math.floor(q.x / B)},${Math.floor(q.y / B)}`;
+      (grid.get(k) ?? grid.set(k, []).get(k)!).push(i);
+    });
+    const near = (x: number, y: number, tol: number) => {
+      let best = -1,
+        bd = tol * tol;
+      const gx = Math.floor(x / B),
+        gy = Math.floor(y / B);
+      for (let a = gx - 1; a <= gx + 1; a++)
+        for (let b = gy - 1; b <= gy + 1; b++)
+          for (const i of grid.get(`${a},${b}`) ?? []) {
+            const d = (pts[i].x - x) ** 2 + (pts[i].y - y) ** 2;
+            if (d < bd) (bd = d), (best = i);
+          }
+      return best;
+    };
+    pts.forEach((q, b) => {
+      if (fixed[pi][b] || edge[pi][b]) return;
+      for (const D of [1.2, 2.4, 4.8])
+        for (let k = 0; k < 4; k++) {
+          const ux = Math.cos((k * Math.PI) / 4) * D,
+            uy = Math.sin((k * Math.PI) / 4) * D;
+          const a = near(q.x - ux, q.y - uy, 0.35),
+            c = near(q.x + ux, q.y + uy, 0.35);
+          if (a >= 0 && c >= 0) out.push(a, b, c);
+        }
+    });
+    return out;
+  });
+  const fill = () =>
+    meshes.forEach((m, pi) => {
+      if (!m) return;
+      const N = normals(m),
+        V = m.V,
+        T = spans[pi];
+      for (let k = 0; k < T.length; k += 3) {
+        const a = V[T[k]],
+          b = V[T[k + 1]],
+          c = V[T[k + 2]],
+          n = N[T[k + 1]];
+        const dip = ((a.x + c.x) / 2 - b.x) * n.x + ((a.y + c.y) / 2 - b.y) * n.y + ((a.z + c.z) / 2 - b.z) * n.z;
+        if (dip > 0) V[T[k + 1]] = { x: b.x + n.x * dip * FILL, y: b.y + n.y * dip * FILL, z: b.z + n.z * dip * FILL };
+      }
+    });
   const fair = (strength: number) =>
     meshes.forEach((m, pi) => {
       if (!m) return;
@@ -1735,7 +1790,11 @@ function drape(
         const bx = x / c - U[3 * i],
           by = y / c - U[3 * i + 1],
           bz = z / c - U[3 * i + 2];
-        const d = -strength * (bx * N[i].x + by * N[i].y + bz * N[i].z);
+        let d = -strength * (bx * N[i].x + by * N[i].y + bz * N[i].z);
+        // and what's behind the cup (the breast, the foam) never lets it dip in: a point sitting below the points
+        // around it is pushed back out towards them
+        const dip = U[3 * i] * N[i].x + U[3 * i + 1] * N[i].y + U[3 * i + 2] * N[i].z;
+        if (dip > 0) d += FILL * dip;
         V[i] = { x: V[i].x + N[i].x * d, y: V[i].y + N[i].y * d, z: V[i].z + N[i].z * d };
       }
     });
@@ -1783,6 +1842,7 @@ function drape(
     });
     firmSeams();
     for (let r = 0; r < 4; r++) fair(FAIR); // a few gentle rounds: steady, and enough to smooth out ripples
+    fill();
     weld();
   }
   // seam points shared by neighbouring stitches: a few more passes so every stitch closes
