@@ -33,6 +33,9 @@ export interface PieceResult {
   seams: Seams;
   corners: Corners;
   cupLine?: Range;
+  /** the piece exactly as drawn: `orig` already has the cup line and underbust line moved to the target
+   * waist-to-underbust height (so it shares its points with `out`); this is before that, for showing the original */
+  drawn?: { outline: Anchor[]; lines: LineGeo[]; seams: Seams };
 }
 
 export interface CupPieceResult {
@@ -144,6 +147,16 @@ export function solve(project: Project): SolveResult {
   const preps: Prepared[] = pieces.map((p, i) =>
     prepare(p, { keys, isFirst: i === 0, isLast: i === n - 1, smoothGradedStraights: m.smoothGradedStraights }),
   );
+  // the pieces as drawn, when the cup height was moved (for showing the original pattern)
+  const drawnOf = (i: number, moved: Prepared) => {
+    if (pieces[i] === pieces0[i]) return { outline: moved.outline, lines: moved.lines, seams: moved.seams };
+    try {
+      const d = prepare(pieces0[i], { keys, isFirst: i === 0, isLast: i === n - 1, smoothGradedStraights: m.smoothGradedStraights });
+      return { outline: d.outline, lines: d.lines, seams: d.seams };
+    } catch {
+      return { outline: moved.outline, lines: moved.lines, seams: moved.seams };
+    }
+  };
   const lineOf = (pr: { lines: LineGeo[] }, k: LineKey) => pr.lines.find((l) => l.key === k)!;
 
   // ---- original measurements
@@ -307,6 +320,7 @@ export function solve(project: Project): SolveResult {
     seams: seamsOf(applyCurveEdits(defs[i].outline, p.piece.curveEdits), p.corners),
     corners: p.corners,
     cupLine: p.piece.cupLine,
+    drawn: drawnOf(i, p),
   }));
 
   // hand-shaped curves on a locked seam are copied to the partner edge
@@ -704,7 +718,7 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
  * corset next to the resized one.
  */
 export function originalResult(r: SolveResult, project: Project): SolveResult {
-  const corset = r.corset.map((c) => ({ ...c, out: c.orig, lines: c.origLines, seams: c.seamsOrig }));
+  const corset = r.corset.map((c) => (c.drawn ? { ...c, out: c.drawn.outline, lines: c.drawn.lines, seams: c.drawn.seams } : { ...c, out: c.orig, lines: c.origLines, seams: c.seamsOrig }));
   let eyelets: SolveResult['eyelets'];
   const es = { ...DEFAULT_EYELETS, ...project.eyelets };
   const cb = corset[corset.length - 1];

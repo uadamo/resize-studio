@@ -43,8 +43,23 @@ describe('original corset in 3D', () => {
     const p = demoProject();
     const r = solve(p);
     const o = originalResult(r, p);
-    expect(o.corset.every((c, i) => c.out === r.corset[i].orig)).toBe(true);
+    expect(o.corset.every((c, i) => c.out === (r.corset[i].drawn?.outline ?? r.corset[i].orig))).toBe(true);
     const a = assemble(o, { depthRatio: 0.78, gap: 0 });
+    // waist → underbust in 3D as in each pattern: as drawn for the original, the target for the resized corset
+    const ubH = (x: typeof a) => {
+      const u = x.lines.find((l) => l.key === 'underbust')!,
+        w = x.lines.find((l) => l.key === 'waist')!;
+      return (u.pts[0].y + u.pts[u.pts.length - 1].y) / 2 - (w.pts[0].y + w.pts[w.pts.length - 1].y) / 2;
+    };
+    const patUb = (c: (typeof o.corset)[number]) => {
+      const u = c.lines.find((l) => l.key === 'underbust')!,
+        w = c.lines.find((l) => l.key === 'waist')!;
+      return (w.L.y + w.R.y) / 2 - (u.L.y + u.R.y) / 2;
+    };
+    const i = o.corset.findIndex((c) => c.lines.some((l) => l.key === 'underbust' && !l.ghostL && !l.ghostR));
+    expect(Math.abs(ubH(a) - patUb(o.corset[i]))).toBeLessThan(0.5);
+    expect(Math.abs(ubH(assemble(r, { depthRatio: 0.78, gap: 0 })) - p.m.vert.waistToUnderbust.target!)).toBeLessThan(0.5);
+    expect(Math.abs(patUb(o.corset[i]) - p.m.vert.waistToUnderbust.target!)).toBeGreaterThan(0.5);
     const waist = (x: typeof a) => x.girth.find((g) => g.key === 'waist')!.cm;
     const origWaist = r.lines.find((l) => l.key === 'waist')!.original; // full circumference
     expect(Math.abs(waist(a) - origWaist)).toBeLessThan(1);
