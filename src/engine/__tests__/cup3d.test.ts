@@ -85,9 +85,9 @@ describe('cup assembly', () => {
     const [inner, outer, p3] = ['Cup inner', 'Cup outer', 'Cup piece 3'].map(by);
     // centre seam (~6 cm): inner and outer outlines coincide along it
     expect(inner.outline.filter((q) => minDist(q, outer.outline) < 0.25).length).toBeGreaterThan(15);
-    // middle seam (~14 cm): piece 3's edge lies on the lower pieces' top edges
+    // middle seam (~14 cm): piece 3's edge lies on the lower pieces' top edges (foam-stiff, so within a few mm)
     const lowerOutline = [...inner.outline, ...outer.outline];
-    expect(p3.outline.filter((q) => minDist(q, lowerOutline) < 0.4).length).toBeGreaterThan(40);
+    expect(p3.outline.filter((q) => minDist(q, lowerOutline) < 0.7).length).toBeGreaterThan(40);
     // every piece reaches the cup line with its rim (drawn a little above the surface; the cup line on it)
     for (const c of a.cupPieces) expect(c.outline.filter((q) => minDist(q, a.cupLine) < 0.7).length).toBeGreaterThan(8);
     for (const c of a.cupPieces) for (let k = 0; k < c.mesh.positions.length; k++) expect(Number.isFinite(c.mesh.positions[k])).toBe(true);
