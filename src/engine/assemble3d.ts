@@ -87,6 +87,20 @@ const idsPolyline = (o: Anchor[], ids: string[], k = 12): Vec[] => {
   return pts;
 };
 
+/**
+ * A side seam without the level bits at its ends: when a corner is marked a little way along the top or bottom edge
+ * (e.g. where the cup line starts), the side "seam" also takes in that short stretch of the top or bottom edge, which
+ * would otherwise be squeezed to nothing on the body and pull the next edge (the cup line) onto the seam.
+ */
+function sideOnly(pl: Vec[]): Vec[] {
+  const level = (a: Vec, b: Vec) => Math.abs(b.y - a.y) < 0.3 * Math.abs(b.x - a.x);
+  let i = 0,
+    j = pl.length - 1;
+  while (j - i > 1 && level(pl[i], pl[i + 1])) i++;
+  while (j - i > 1 && level(pl[j - 1], pl[j])) j--;
+  return pl.slice(i, j + 1);
+}
+
 /** x of a polyline (running roughly top → bottom) at height y; clamped to its ends */
 function seamX(pl: Vec[], y: number): number {
   let top = pl[0],
@@ -284,8 +298,8 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       name: c.piece.name,
       out: c.out,
       yw,
-      L: idsPolyline(c.out, c.seams.left),
-      R: idsPolyline(c.out, c.seams.right),
+      L: sideOnly(idsPolyline(c.out, c.seams.left)),
+      R: sideOnly(idsPolyline(c.out, c.seams.right)),
       poly,
       hMin: yw - Math.max(...ys),
       hMax: yw - Math.min(...ys),
