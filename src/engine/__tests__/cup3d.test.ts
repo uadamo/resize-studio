@@ -3,7 +3,7 @@ import { demoProject } from '../../model/defaults';
 import { solve } from '../solve';
 import { assemble, type V3 } from '../assemble3d';
 import { cupTopology } from '../../model/cupTopology';
-import { reverseRange, shortRange } from '../outline';
+import { forwardIds, reverseRange, shortRange } from '../outline';
 import type { Anchor, Piece } from '../../model/types';
 
 const poly = (pfx: string, pts: [number, number][]): Anchor[] =>
@@ -92,7 +92,25 @@ describe('cup assembly', () => {
     for (const c of a.cupPieces) expect(c.outline.filter((q) => minDist(q, a.cupLine) < 0.7).length).toBeGreaterThan(8);
     for (const c of a.cupPieces) for (let k = 0; k < c.mesh.positions.length; k++) expect(Number.isFinite(c.mesh.positions[k])).toBe(true);
   });
+
+  it('the breast reaches down to the underbust line, with the corset front over it below the cup line', () => {
+    const lowest = (m: { positions: number[] }) => Math.min(...m.positions.filter((_, k) => k % 3 === 1));
+    const ubY = (a: ReturnType<typeof assemble>) => {
+      const l = a.lines.find((x) => x.key === 'underbust')!;
+      return Math.min(...l.pts.map((q) => q.y));
+    };
+    const a = assemble(r, { depthRatio: 0.78, gap: 0 });
+    expect(Math.abs(lowest(a.cup!.breast) - ubY(a))).toBeLessThan(0.6);
+    // the cup line raised 4 cm: the breast still starts at the underbust line, and the corset front rides over it
+    const high = { ...r, corset: r.corset.map((c) => (c.cupLine ? { ...c, out: c.out.map((q) => (c.cupLine && rangeIdsOf(c).has(q.id) ? { ...q, y: q.y - 4 } : q)) } : c)) };
+    const b = assemble(high, { depthRatio: 0.78, gap: 0 });
+    expect(Math.abs(lowest(b.cup!.breast) - ubY(b))).toBeLessThan(0.6);
+    const front = (x: ReturnType<typeof assemble>) => Math.max(...x.pieces[0].mesh.positions.filter((_, k) => k % 3 === 2));
+    expect(front(b)).toBeGreaterThan(front(a) - 0.01);
+  });
 });
+
+const rangeIdsOf = (c: { out: Anchor[]; cupLine?: { from: string; to: string } }) => new Set(forwardIds(c.out, c.cupLine!.from, c.cupLine!.to));
 
 describe('cup pieces hung from each other', () => {
   // the upper piece's rim is short, so it is hung from the middle seam; the inner piece's rim is short too, so it is

@@ -373,33 +373,6 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
     const u = (p.x - xl) / Math.max(1e-3, xr - xl);
     return { x: atC(cum[i], h) + u * atC(W[i], h), y: h };
   };
-  const map = (i: number, p: Vec, lift = 0) => {
-    const q = sh(i, p);
-    return onBody(q.x, q.y, lift);
-  };
-
-  const pieces: AssembledPiece[] = ps.map((P, i) => {
-    const g = gridMesh(P.poly, cell);
-    const positions: number[] = [];
-    for (const q of g.pts) {
-      const v = map(i, q).v;
-      positions.push(v.x, v.y, v.z);
-    }
-    return { id: P.id, name: P.name, mesh: { positions, indices: g.tri }, outline: densify(P.poly).map((q) => map(i, q, 0.04).v) };
-  });
-
-  const lines: Assembly['lines'] = [];
-  r.corset.forEach((c) => {
-    const i = ps.findIndex((p) => p.id === c.piece.id);
-    if (i < 0) return;
-    for (const l of c.lines) {
-      if (l.ghostL || l.ghostR) continue;
-      const pts: V3[] = [];
-      for (let t = 0; t <= 16; t++) pts.push(map(i, { x: l.L.x + ((l.R.x - l.L.x) * t) / 16, y: l.L.y + ((l.R.y - l.L.y) * t) / 16 }, 0.06).v);
-      lines.push({ key: l.key, pts });
-    }
-  });
-
   // girth at each reference line, from the centre front piece
   const girth: Assembly['girth'] = [];
   const cf = r.corset.find((c) => c.piece.id === ps[0].id);
@@ -426,13 +399,49 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
     } else if (rim2.length === 1 && pts[0].x > pts[pts.length - 1].x) pts = pts.reverse();
     rimSH.push(...pts);
   }
-  const cupLine = rimSH.map((q) => onBody(q.x, q.y, 0.06).v);
 
   const cupArea = r.cups.reduce((s, c) => s + Math.abs(signedArea(flattenOutline(c.out, 0.05))), 0);
   const cr = r.cup;
   // the breast holds the volume measured for the bra size (see breastVolume)
   const volume = cr ? breastVolume(cr.targetSize ?? cr.originalSize) : 500;
-  const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, volume, onBody) : undefined;
+  // the breast's root reaches down to the underbust line (where the breast meets the chest), below the cup line
+  let hUB: number | undefined;
+  r.corset.forEach((c) => {
+    const i = ps.findIndex((p) => p.id === c.piece.id);
+    const l = c.lines.find((x) => x.key === 'underbust' && !x.ghostL && !x.ghostR);
+    if (i >= 0 && l && hUB === undefined) hUB = ps[i].yw - (l.L.y + l.R.y) / 2;
+  });
+  const dm = rimSH.length > 4 && cupArea > 0 ? dome(rimSH, cupArea, cell, volume, onBody, hUB) : undefined;
+  // the corset front lies over the part of the breast below the cup line
+  const overBody = (s: number, h: number, lift = 0) => (dm ? dm.under({ x: s, y: h }, lift) : undefined) ?? onBody(s, h, lift);
+  const map = (i: number, p: Vec, lift = 0) => {
+    const q = sh(i, p);
+    return overBody(q.x, q.y, lift);
+  };
+
+  const pieces: AssembledPiece[] = ps.map((P, i) => {
+    const g = gridMesh(P.poly, cell);
+    const positions: number[] = [];
+    for (const q of g.pts) {
+      const v = map(i, q).v;
+      positions.push(v.x, v.y, v.z);
+    }
+    return { id: P.id, name: P.name, mesh: { positions, indices: g.tri }, outline: densify(P.poly).map((q) => map(i, q, 0.04).v) };
+  });
+
+  const lines: Assembly['lines'] = [];
+  r.corset.forEach((c) => {
+    const i = ps.findIndex((p) => p.id === c.piece.id);
+    if (i < 0) return;
+    for (const l of c.lines) {
+      if (l.ghostL || l.ghostR) continue;
+      const pts: V3[] = [];
+      for (let t = 0; t <= 16; t++) pts.push(map(i, { x: l.L.x + ((l.R.x - l.L.x) * t) / 16, y: l.L.y + ((l.R.y - l.L.y) * t) / 16 }, 0.06).v);
+      lines.push({ key: l.key, pts });
+    }
+  });
+
+
   type Placed = { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo };
   let placed: Placed = { pieces: [], lines: [] };
   if (dm)
@@ -443,6 +452,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
       console.error(e);
       placed = { pieces: [], lines: [], info: { rimOrder: [], lines: [], notes: ['The cup pieces could not be put together in 3D, so only the corset is shown.'] } };
     }
+  const cupLine = rimSH.map((q) => overBody(q.x, q.y, 0.06).v);
   const cup = dm && { positions: dm.positions, indices: dm.indices, height: dm.height, volume, edge: dm.edge, full: dm.full, breast: dm.breast };
 
   // eyelets
@@ -510,7 +520,8 @@ function dome(
   cell: number,
   volume: number,
   onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 },
-): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf; body: (q: Vec) => V3 }) | undefined {
+  rootBottom?: number,
+): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf; body: (q: Vec) => V3; under: (q: Vec, lift?: number) => { v: V3; n: V3 } | undefined }) | undefined {
   const p0 = rim[0],
     p1 = rim[rim.length - 1];
   const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
@@ -523,14 +534,29 @@ function dome(
   if (Math.max(...rim.map(side)) > -Math.min(...rim.map(side))) up = { x: -up.x, y: -up.y };
   const dip = -Math.min(...rim.map(side));
   const hUp = Math.max(dip, 0.55 * span);
-  const loop = [...rim];
+  const arc: Vec[] = [];
   const N = 24;
   for (let k = 1; k < N; k++) {
     const t = Math.PI * (k / N);
-    loop.push({ x: mid.x + ux.x * (span / 2) * Math.cos(t) + up.x * hUp * Math.sin(t), y: mid.y + ux.y * (span / 2) * Math.cos(t) + up.y * hUp * Math.sin(t) });
+    arc.push({ x: mid.x + ux.x * (span / 2) * Math.cos(t) + up.x * hUp * Math.sin(t), y: mid.y + ux.y * (span / 2) * Math.cos(t) + up.y * hUp * Math.sin(t) });
   }
+  /** the cup line closed by the arc: the part of the breast above the cup line */
+  const rimLoop = [...rim, ...arc];
+  // The root's lower edge: the cup line deepened (its ends kept) until its lowest point is on the underbust line, as
+  // the breast meets the chest there even when the cup is sewn on higher up
+  let low = rim[0];
+  for (const q of rim) if (q.y < low.y) low = q;
+  const sLow = side(low);
+  // (or made shallower when the cup line dips below the underbust line)
+  const deepen = rootBottom !== undefined && Math.abs(rootBottom - low.y) > 0.05 && sLow < -0.1 && up.y > 0.2 ? Math.max(-0.9, (low.y - rootBottom) / (up.y * -sLow)) : 0;
+  const root = rim.map((q) => {
+    const sd = Math.min(0, side(q)) * deepen;
+    return { x: q.x + up.x * sd, y: q.y + up.y * sd };
+  });
+  const loop = [...root, ...arc];
+  const dipRoot = dip * (1 + deepen);
   // the apex, ~45 % of the way up the root
-  const apex = { x: mid.x + up.x * (-dip + 0.45 * (dip + hUp)), y: mid.y + up.y * (-dip + 0.45 * (dip + hUp)) };
+  const apex = { x: mid.x + up.x * (-dipRoot + 0.45 * (dipRoot + hUp)), y: mid.y + up.y * (-dipRoot + 0.45 * (dipRoot + hUp)) };
   const rayDist = (o: Vec, d: Vec) => {
     let best = Infinity;
     for (let i = 0; i < loop.length; i++) {
@@ -601,8 +627,8 @@ function dome(
     const d = v3.unit({ x: 0.35 * b.n.x + 0.65 * nA.x, y: 0.35 * b.n.y + 0.65 * nA.y, z: 0.35 * b.n.z + 0.65 * nA.z });
     return { x: b.v.x + d.x * l, y: b.v.y + d.y * l, z: b.v.z + d.z * l };
   };
-  const make = (c: number) => {
-    const poly = clipHalf(loop, up, c + mid.x * up.x + mid.y * up.y);
+  const make = (c: number, of = rimLoop) => {
+    const poly = clipHalf(of, up, c + mid.x * up.x + mid.y * up.y);
     const g = poly.length >= 3 ? gridMesh(poly, cell * 0.8) : { pts: [], tri: [] };
     const V = g.pts.map((q) => out(q, lift(q)));
     let A = 0;
@@ -634,7 +660,7 @@ function dome(
   }
   const positions: number[] = [];
   for (const v of best.V) positions.push(v.x, v.y, v.z);
-  const whole = make(hUp + 0.01);
+  const whole = make(hUp + 0.01, loop);
   const breast = { positions: whole.V.flatMap((v) => [v.x, v.y, v.z]), indices: whole.g.tri };
   return {
     positions,
@@ -647,6 +673,14 @@ function dome(
     surf: (q: Vec, extra = 0.03) => out(q, H * shapeAt(q) + extra),
     /** the body beneath the breast */
     body: (q: Vec) => out(q, 0.05),
+    /** where the root reaches below the cup line, the corset lies over the breast: its surface there (else undefined) */
+    under: (q: Vec, l = 0) => {
+      if (!deepen || !inside(loop, q) || inside(rimLoop, q)) return undefined;
+      const b = onBody(q.x, q.y);
+      const d = v3.unit({ x: 0.35 * b.n.x + 0.65 * nA.x, y: 0.35 * b.n.y + 0.65 * nA.y, z: 0.35 * b.n.z + 0.65 * nA.z });
+      const t = H * shapeAt(q) + l;
+      return { v: { x: b.v.x + d.x * t, y: b.v.y + d.y * t, z: b.v.z + d.z * t }, n: d };
+    },
   };
 }
 
