@@ -247,6 +247,70 @@ export function gridMesh(poly: Vec[], cell: number): { pts: Vec[]; tri: number[]
   return { pts, tri };
 }
 
+/**
+ * The mesh with its slivers taken out: where the grid is cut by the outline, it leaves points a hair apart and
+ * triangles a hair wide, which crumple in a cloth simulation. Points closer than `min` are merged (an outline point
+ * keeps its place over an inside one, a corner of the outline over any other), and triangles that collapse or flip go.
+ */
+export function cleanMesh(g: { pts: Vec[]; tri: number[] }, poly: Vec[], min: number): { pts: Vec[]; tri: number[] } {
+  const n = g.pts.length;
+  const uses = new Map<string, number>();
+  const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+  for (let k = 0; k < g.tri.length; k += 3)
+    for (let j = 0; j < 3; j++) {
+      const key = ek(g.tri[k + j], g.tri[k + ((j + 1) % 3)]);
+      uses.set(key, (uses.get(key) ?? 0) + 1);
+    }
+  const rank = new Uint8Array(n); // 0 inside, 1 on the outline, 2 a corner of the outline
+  for (const [key, u] of uses) if (u === 1) for (const v of key.split(',')) rank[+v] = Math.max(rank[+v], 1);
+  const corner = new Set<string>();
+  poly.forEach((p, i) => {
+    const a = poly[(i + poly.length - 1) % poly.length],
+      b = poly[(i + 1) % poly.length];
+    const ux = p.x - a.x,
+      uy = p.y - a.y,
+      wx = b.x - p.x,
+      wy = b.y - p.y;
+    if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < Math.cos((25 * Math.PI) / 180)) corner.add(`${p.x},${p.y}`);
+  });
+  g.pts.forEach((q, i) => {
+    if (rank[i] && corner.has(`${q.x},${q.y}`)) rank[i] = 2;
+  });
+  const to = Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => (to[i] === i ? i : (to[i] = find(to[i])));
+  const edges = [...uses.keys()].map((key) => key.split(',').map(Number) as [number, number]);
+  const len = (a: number, b: number) => Math.hypot(g.pts[a].x - g.pts[b].x, g.pts[a].y - g.pts[b].y);
+  edges.sort((e, f) => len(e[0], e[1]) - len(f[0], f[1]));
+  for (const [a0, b0] of edges) {
+    const a = find(a0),
+      b = find(b0);
+    if (a === b || len(a, b) >= min) continue;
+    if (rank[a] === 2 && rank[b] === 2) continue;
+    // an inside point never pulls an outline point in; two outline points merge only along the outline
+    if (rank[a] && rank[b] && uses.get(ek(a0, b0)) !== 1) continue;
+    if (rank[a] >= rank[b]) to[b] = a;
+    else to[a] = b;
+  }
+  const area = (a: Vec, b: Vec, c: Vec) => (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+  const keep: number[] = [];
+  for (let k = 0; k < g.tri.length; k += 3) {
+    const [a, b, c] = [find(g.tri[k]), find(g.tri[k + 1]), find(g.tri[k + 2])];
+    if (a === b || b === c || a === c) continue;
+    const before = area(g.pts[g.tri[k]], g.pts[g.tri[k + 1]], g.pts[g.tri[k + 2]]),
+      after = area(g.pts[a], g.pts[b], g.pts[c]);
+    if (Math.sign(after) !== Math.sign(before) || Math.abs(after) < min * min * 0.05) continue;
+    keep.push(a, b, c);
+  }
+  const id = new Map<number, number>();
+  const pts: Vec[] = [];
+  const tri = keep.map((i) => {
+    let j = id.get(i);
+    if (j === undefined) id.set(i, (j = pts.push(g.pts[i]) - 1));
+    return j;
+  });
+  return { pts, tri };
+}
+
 // ---------------------------------------------------------------- the body form
 
 class Ellipse {
@@ -1114,7 +1178,8 @@ function placeCupPieces(
   for (const k of members.keys()) groups.set(find(k), [...(groups.get(find(k)) ?? []), k]);
   const meshes = cups.map((c) => {
     const poly = flattenOutline(c.out, 0.03);
-    return { poly, g: gridMesh(poly, Math.min(0.6, cell * 0.7)) };
+    const size = Math.min(0.6, cell * 0.7);
+    return { poly, g: cleanMesh(gridMesh(poly, size), poly, size * 0.35) };
   });
   // the mesh points on each piece's outline (on an edge of one triangle only): seams and rims hold those
   const boundary = meshes.map(({ g }) => {
@@ -1394,8 +1459,8 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
 const BEND = 0.9,
   STIFF = 1,
   FOAM = 0.8,
-  /** the seams, firmer still: they bend only in wide curves */
-  SEAM = 0.99;
+  /** across the seams: a little firmer than the fabric, like seam allowances pressed together */
+  SEAM = 0.5;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1469,17 +1534,28 @@ function drape(
   const fixed = meshes.map((m) => new Uint8Array(m ? m.V.length : 0));
   for (const w of pinned) for (const v of w.vs) if (meshes[v.pi]) fixed[v.pi][v.vi] = 1;
   // Foam-backed cups have firm seams (the seam allowances stiffen them), so a seam curves smoothly with the cup instead
-  // of folding like a hinge. Links run across each seam, from a point inside one piece over the seam to a point inside
-  // the other (two and four cells in), and along each seam; all only resist getting shorter than laid flat.
+  // of folding like a hinge: gentle links run across each seam, from a point inside one piece over the seam to a point
+  // inside the other (two and four cells in, never on an edge), and only resist getting shorter than laid flat.
+  const edgeOf = meshes.map((m) => {
+    const out = new Uint8Array(m ? m.g.pts.length : 0);
+    if (!m) return out;
+    const uses = new Map<string, number>();
+    for (let k = 0; k < m.g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = m.g.tri[k + j],
+          b = m.g.tri[k + ((j + 1) % 3)];
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        uses.set(key, (uses.get(key) ?? 0) + 1);
+      }
+    for (const [key, n] of uses) if (n === 1) for (const v of key.split(',')) out[+v] = 1;
+    return out;
+  });
   const across: [number, number, number, number, number][] = [];
-  const along = meshes.map(() => new Set<number>());
   for (const w of sewn) {
     const vs = w.vs.filter((v) => meshes[v.pi]);
     for (const va of vs)
       for (const vb of vs) {
         if (va.pi >= vb.pi) continue;
-        along[va.pi].add(va.vi);
-        along[vb.pi].add(vb.vi);
         const A = meshes[va.pi]!,
           B = meshes[vb.pi]!;
         const S = v3.mul(v3.add(A.V[va.vi], B.V[vb.vi]), 0.5);
@@ -1488,13 +1564,13 @@ function drape(
             out: [number, number][] = [];
           m.g.pts.forEach((q, i) => {
             const d = Math.hypot(q.x - o.x, q.y - o.y);
-            if (d > D * 0.7 && d < D * 1.3 && !fixed[pi][i]) out.push([i, d]);
+            if (d > D * 0.75 && d < D * 1.25 && !fixed[pi][i] && !edgeOf[pi][i]) out.push([i, d]);
           });
           return out;
         };
         for (const D of [1.2, 2.4]) {
           let best: [number, number, number, number, number] | undefined,
-            bc = -0.8;
+            bc = -0.92;
           const ra = ring(A, va.pi, va.vi, D),
             rb = ring(B, vb.pi, vb.vi, D);
           for (const [a, da] of ra) {
@@ -1513,18 +1589,8 @@ function drape(
         }
       }
   }
-  meshes.forEach((m, pi) => {
-    if (!m) return;
-    const sv = [...along[pi]];
-    for (const a of sv)
-      for (const b of sv) {
-        if (a >= b) continue;
-        const d = Math.hypot(m.g.pts[a].x - m.g.pts[b].x, m.g.pts[a].y - m.g.pts[b].y);
-        if (d > 1 && d < 3.6) m.links.push([a, b, d, SEAM]);
-      }
-  });
   const firmSeams = () => {
-    for (let rep = 0; rep < 4; rep++)
+    for (let rep = 0; rep < 2; rep++)
       for (const [pa, a, pb, b, L0] of across) {
         const A = meshes[pa]!.V[a],
           B = meshes[pb]!.V[b];

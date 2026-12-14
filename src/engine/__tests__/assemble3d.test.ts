@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoProject } from '../../model/defaults';
 import { solve } from '../solve';
-import { assemble, gridMesh } from '../assemble3d';
+import { assemble, cleanMesh, gridMesh } from '../assemble3d';
 import { flattenOutline, signedArea } from '../outline';
 
 describe('3D assembly', () => {
@@ -77,5 +77,32 @@ describe('a cup rim laid past the ends of the cup line', () => {
     expect(past(-0.2).x).toBeCloseTo(-2, 5);
     expect(past(1.2).x).toBeCloseTo(12, 5);
     expect(past(-0.2).y).toBeCloseTo(0, 5);
+  });
+
+  it('takes the slivers out of a cup mesh: no edge shorter than asked, same area, outline kept', () => {
+    const r = solve(demoProject());
+    for (const c of r.cups) {
+      const poly = flattenOutline(c.out, 0.03);
+      const raw = gridMesh(poly, 0.6);
+      const g = cleanMesh(raw, poly, 0.21);
+      const area = (m: typeof g) => {
+        let a = 0;
+        for (let k = 0; k < m.tri.length; k += 3) {
+          const [p, q, w] = [m.pts[m.tri[k]], m.pts[m.tri[k + 1]], m.pts[m.tri[k + 2]]];
+          a += Math.abs((q.x - p.x) * (w.y - p.y) - (w.x - p.x) * (q.y - p.y)) / 2;
+        }
+        return a;
+      };
+      let shortest = Infinity;
+      for (let k = 0; k < g.tri.length; k += 3)
+        for (let j = 0; j < 3; j++) {
+          const a = g.pts[g.tri[k + j]],
+            b = g.pts[g.tri[k + ((j + 1) % 3)]];
+          shortest = Math.min(shortest, Math.hypot(a.x - b.x, a.y - b.y));
+        }
+      expect(shortest).toBeGreaterThanOrEqual(0.21);
+      expect(Math.abs(area(g) - Math.abs(signedArea(poly)))).toBeLessThan(Math.abs(signedArea(poly)) * 0.01);
+      expect(area(raw)).toBeCloseTo(Math.abs(signedArea(poly)), 1);
+    }
   });
 });
