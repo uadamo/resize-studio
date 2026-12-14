@@ -1032,7 +1032,39 @@ function placeCupPieces(
   });
   const groups = new Map<string, string[]>();
   for (const k of members.keys()) groups.set(find(k), [...(groups.get(find(k)) ?? []), k]);
+  const meshes = cups.map((c) => {
+    const poly = flattenOutline(c.out, 0.03);
+    return { poly, g: gridMesh(poly, Math.min(0.6, cell * 0.7)) };
+  });
+  // the mesh points on each piece's outline (on an edge of one triangle only): seams and rims hold those
+  const boundary = meshes.map(({ g }) => {
+    const uses = new Map<string, number>();
+    for (let k = 0; k < g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = g.tri[k + j],
+          b = g.tri[k + ((j + 1) % 3)];
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        uses.set(key, (uses.get(key) ?? 0) + 1);
+      }
+    const out = new Set<number>();
+    for (const [key, n] of uses) if (n === 1) for (const v of key.split(',')) out.add(+v);
+    return [...out];
+  });
+  const nearestVertex = (pi: number, p: Vec) => {
+    const pts = meshes[pi].g.pts;
+    let bi = 0,
+      bd = Infinity;
+    for (const i of boundary[pi]) {
+      const d = (pts[i].x - p.x) ** 2 + (pts[i].y - p.y) ** 2;
+      if (d < bd) {
+        bd = d;
+        bi = i;
+      }
+    }
+    return bi;
+  };
   const cons: { p: Vec; t: Vec }[][] = cups.map(() => []);
+  const welds: Weld[] = [];
   for (const ks of groups.values()) {
     const ms = ks.flatMap((k) => members.get(k)!).filter((m) => base[m.pi]);
     const fx = ks.flatMap((k) => fixed.get(k) ?? []);
@@ -1040,12 +1072,24 @@ function placeCupPieces(
     if (!pts.length) continue;
     const t = { x: pts.reduce((a, q) => a + q.x, 0) / pts.length, y: pts.reduce((a, q) => a + q.y, 0) / pts.length };
     for (const m of ms) cons[m.pi].push({ p: m.p, t });
+    const vs = ms.map((m) => ({ pi: m.pi, vi: nearestVertex(m.pi, m.p) }));
+    if (vs.length > 1 || fx.length) welds.push({ vs, target: fx.length ? t : undefined });
   }
-  const meshes = cups.map((c) => {
-    const poly = flattenOutline(c.out, 0.03);
-    return { poly, g: gridMesh(poly, Math.min(0.6, cell * 0.7)) };
+  // every mesh point on a rim stays on the cup line, at its place along it
+  rims.forEach((s, k) => {
+    if (!base[s.pi]) return;
+    for (const vi of boundary[s.pi]) {
+      const c = closest(s.pl, meshes[s.pi].g.pts[vi]);
+      if (c.d < 0.06 && c.f > 1e-3 && c.f < 1 - 1e-3) welds.push({ vs: [{ pi: s.pi, vi }], target: rimAt(k, c.f) });
+    }
   });
-  const maps = cups.map((_, pi) => (base[pi] ? smoothShift(base[pi], cons[pi], meshes[pi].g) : undefined));
+  const shifted = cups.map((_, pi) => (base[pi] ? smoothShift(base[pi], cons[pi], meshes[pi].g) : undefined));
+  // then let the sewn cup settle on the breast like fabric
+  const maps = relaxCup(
+    shifted.map((f, pi) => (f ? { g: meshes[pi].g, f } : undefined)),
+    welds,
+    surf,
+  );
 
   const pieces: CupPiece3[] = [];
   cups.forEach((c, pi) => {
@@ -1079,6 +1123,207 @@ function placeCupPieces(
     return { label: L.label, pts };
   });
   return { pieces, lines, info };
+}
+
+type Weld = { vs: { pi: number; vi: number }[]; target?: Vec };
+
+/**
+ * Lets the sewn cup settle on the breast the way fabric would, as garment software drapes sewn pieces: every edge of
+ * each piece's mesh pulls toward its length on the pattern (measured on the breast surface, so the pieces stay on it),
+ * the points of each seam are held together, and the rim is held on the cup line. Starting from the placed pieces,
+ * this evens out the stretching and closes the seams instead of leaving folds and spikes where pieces meet.
+ */
+function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Vec } | undefined)[], welds: Weld[], surf: Surf, iterations = 160) {
+  const X = pieces.map((pc) => (pc ? pc.g.pts.map((q) => pc.f(q)) : []));
+  const edges = pieces.map((pc) => {
+    if (!pc) return [] as [number, number, number][];
+    const seen = new Set<string>(),
+      out: [number, number, number][] = [];
+    for (let k = 0; k < pc.g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = pc.g.tri[k + j],
+          b = pc.g.tri[k + ((j + 1) % 3)];
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push([a, b, Math.hypot(pc.g.pts[a].x - pc.g.pts[b].x, pc.g.pts[a].y - pc.g.pts[b].y)]);
+      }
+    return out;
+  });
+  const fixed = pieces.map((pc) => new Uint8Array(pc ? pc.g.pts.length : 0));
+  for (const w of welds) if (w.target) for (const v of w.vs) if (pieces[v.pi]) fixed[v.pi][v.vi] = 1;
+  const applyWelds = () => {
+    for (const w of welds) {
+      const vs = w.vs.filter((v) => pieces[v.pi]);
+      if (!vs.length) continue;
+      let t = w.target;
+      if (!t) {
+        const sx = vs.reduce((a, v) => a + X[v.pi][v.vi].x, 0),
+          sy = vs.reduce((a, v) => a + X[v.pi][v.vi].y, 0);
+        t = { x: sx / vs.length, y: sy / vs.length };
+      }
+      for (const v of vs) X[v.pi][v.vi] = { ...t };
+    }
+  };
+  applyWelds();
+  // which way round the pieces lie in the domain (the same for all: they are used the same way up)
+  const triArea = (a: Vec, b: Vec, c: Vec) => (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+  let hand = 0;
+  pieces.forEach((pc, pi) => {
+    if (!pc) return;
+    for (let k = 0; k < pc.g.tri.length; k += 3) {
+      const [a, b, c] = [0, 1, 2].map((j) => pc.g.tri[k + j]);
+      hand += Math.sign(triArea(X[pi][a], X[pi][b], X[pi][c]) * triArea(pc.g.pts[a], pc.g.pts[b], pc.g.pts[c]));
+    }
+  });
+  hand = hand >= 0 ? 1 : -1;
+  /** a folded-over triangle is turned back: its corners pulled to the pattern triangle, turned and sized to fit */
+  const unfold = (pi: number, ax: Float64Array, ay: Float64Array, cnt: Float64Array, w: number) => {
+    const pc = pieces[pi]!,
+      xs = X[pi];
+    for (let k = 0; k < pc.g.tri.length; k += 3) {
+      const id = [pc.g.tri[k], pc.g.tri[k + 1], pc.g.tri[k + 2]];
+      const Q = id.map((i) => xs[i]),
+        P = id.map((i) => ({ x: hand > 0 ? pc.g.pts[i].x : -pc.g.pts[i].x, y: pc.g.pts[i].y }));
+      const AP = triArea(P[0], P[1], P[2]);
+      if (Math.abs(AP) < 1e-8 || triArea(Q[0], Q[1], Q[2]) * AP > 0) continue;
+      const cq = { x: (Q[0].x + Q[1].x + Q[2].x) / 3, y: (Q[0].y + Q[1].y + Q[2].y) / 3 },
+        cp = { x: (P[0].x + P[1].x + P[2].x) / 3, y: (P[0].y + P[1].y + P[2].y) / 3 };
+      let sd = 0,
+        sc = 0,
+        rq = 0,
+        rp = 0;
+      for (let j = 0; j < 3; j++) {
+        const px = P[j].x - cp.x,
+          py = P[j].y - cp.y,
+          qx = Q[j].x - cq.x,
+          qy = Q[j].y - cq.y;
+        sd += px * qx + py * qy;
+        sc += px * qy - py * qx;
+        rq += qx * qx + qy * qy;
+        rp += px * px + py * py;
+      }
+      const th = Math.atan2(sc, sd),
+        co = Math.cos(th),
+        si = Math.sin(th),
+        sz = Math.sqrt(Math.max(rq, 1e-6) / Math.max(rp, 1e-9));
+      for (let j = 0; j < 3; j++) {
+        const px = P[j].x - cp.x,
+          py = P[j].y - cp.y;
+        const gx = cq.x + sz * (co * px - si * py),
+          gy = cq.y + sz * (si * px + co * py);
+        ax[id[j]] += w * (gx - Q[j].x);
+        ay[id[j]] += w * (gy - Q[j].y);
+        cnt[id[j]] += w;
+      }
+    }
+  };
+  const h = 0.05;
+  for (let it = 0; it < iterations; it++) {
+    pieces.forEach((pc, pi) => {
+      if (!pc) return;
+      const xs = X[pi],
+        n = xs.length;
+      // the surface point and how it moves with the domain coordinates (to turn 3D pulls into domain moves)
+      const P = xs.map((q) => surf(q, 0));
+      const inv = xs.map((q, i) => {
+        const a = surf({ x: q.x + h, y: q.y }, 0),
+          b = surf({ x: q.x, y: q.y + h }, 0);
+        const u = { x: (a.x - P[i].x) / h, y: (a.y - P[i].y) / h, z: (a.z - P[i].z) / h },
+          v = { x: (b.x - P[i].x) / h, y: (b.y - P[i].y) / h, z: (b.z - P[i].z) / h };
+        const uu = v3.dot(u, u),
+          uv = v3.dot(u, v),
+          vv = v3.dot(v, v),
+          det = uu * vv - uv * uv || 1e-9;
+        // 3D displacement d → domain move ((JᵀJ)⁻¹ Jᵀ d)
+        return (d: V3): Vec => {
+          const du = v3.dot(u, d),
+            dv = v3.dot(v, d);
+          return { x: (vv * du - uv * dv) / det, y: (uu * dv - uv * du) / det };
+        };
+      });
+      const ax = new Float64Array(n),
+        ay = new Float64Array(n),
+        cnt = new Float64Array(n);
+      for (const [a, b, L0] of edges[pi]) {
+        const d = v3.sub(P[b], P[a]);
+        const len = Math.hypot(d.x, d.y, d.z);
+        if (len < 1e-9) continue;
+        const c = (0.5 * (len - L0)) / len;
+        const D = { x: d.x * c, y: d.y * c, z: d.z * c };
+        const ma = inv[a](D),
+          mb = inv[b]({ x: -D.x, y: -D.y, z: -D.z });
+        ax[a] += ma.x;
+        ay[a] += ma.y;
+        cnt[a]++;
+        ax[b] += mb.x;
+        ay[b] += mb.y;
+        cnt[b]++;
+      }
+      unfold(pi, ax, ay, cnt, 4);
+      for (let i = 0; i < n; i++) {
+        if (fixed[pi][i] || !cnt[i]) continue;
+        let mx = ax[i] / cnt[i],
+          my = ay[i] / cnt[i];
+        const m = Math.hypot(mx, my);
+        if (m > 0.3) (mx *= 0.3 / m), (my *= 0.3 / m); // small steps only
+        xs[i] = { x: xs[i].x + mx, y: xs[i].y + my };
+      }
+    });
+    applyWelds();
+  }
+  // last, fold back what is still folded over, without the pull of the edges
+  for (let it = 0; it < 60; it++) {
+    let any = false;
+    pieces.forEach((pc, pi) => {
+      if (!pc) return;
+      const n = X[pi].length;
+      const ax = new Float64Array(n),
+        ay = new Float64Array(n),
+        cnt = new Float64Array(n);
+      unfold(pi, ax, ay, cnt, 1);
+      for (let i = 0; i < n; i++) {
+        if (fixed[pi][i] || !cnt[i]) continue;
+        any = true;
+        X[pi][i] = { x: X[pi][i].x + ax[i] / cnt[i], y: X[pi][i].y + ay[i] / cnt[i] };
+      }
+    });
+    if (!any) break;
+  }
+  return pieces.map((pc, pi) => (pc ? meshMap(pc.g, X[pi]) : undefined));
+}
+
+/** a map from pattern points to the positions given for the mesh's vertices (barycentric in between) */
+function meshMap(g: { pts: Vec[]; tri: number[] }, X: Vec[]): (p: Vec) => Vec {
+  const index = new Map(g.pts.map((q, i) => [`${q.x},${q.y}`, i]));
+  return (p) => {
+    const i = index.get(`${p.x},${p.y}`);
+    if (i !== undefined) return X[i];
+    let best = -Infinity,
+      res = X[0] ?? p;
+    for (let k = 0; k < g.tri.length; k += 3) {
+      const [ia, ib, ic] = [g.tri[k], g.tri[k + 1], g.tri[k + 2]];
+      const a = g.pts[ia],
+        b = g.pts[ib],
+        c = g.pts[ic];
+      const den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+      if (Math.abs(den) < 1e-12) continue;
+      const u = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / den;
+      const v = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / den;
+      const w = 1 - u - v;
+      const m = Math.min(u, v, w);
+      if (m > best) {
+        best = m;
+        const uc = Math.max(0, u),
+          vc = Math.max(0, v),
+          wc = Math.max(0, w),
+          sm = uc + vc + wc || 1;
+        res = { x: (uc * X[ia].x + vc * X[ib].x + wc * X[ic].x) / sm, y: (uc * X[ia].y + vc * X[ib].y + wc * X[ic].y) / sm };
+        if (m >= 0) return res;
+      }
+    }
+    return res;
+  };
 }
 
 /**

@@ -519,6 +519,33 @@ export function scaleCupPiece(o: Anchor[], sx: number, sy: number): Anchor[] {
   }));
 }
 
+/**
+ * Per-piece scale factors as close to 1 as possible (least squares) while meeting the rows (row.a · c = row.b) almost
+ * exactly: minimises Σ W (a·c − b)² + Σ (c − 1)².
+ */
+function evenScales(n: number, rows: { a: number[]; b: number }[]): number[] {
+  const W = 1e4;
+  const M = Array.from({ length: n }, (_, i) => Array.from({ length: n + 1 }, (_, j) => (j === i ? 1 : j === n ? 1 : 0)));
+  for (const { a, b } of rows) {
+    const norm = Math.max(1e-9, Math.hypot(...a));
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) M[i][j] += (W * a[i] * a[j]) / (norm * norm);
+      M[i][n] += (W * a[i] * b) / (norm * norm);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+    [M[i], M[p]] = [M[p], M[i]];
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r][i] / M[i][i];
+      for (let j = i; j <= n; j++) M[r][j] -= f * M[i][j];
+    }
+  }
+  return M.map((row, i) => row[n] / row[i]);
+}
+
 function solveCups(project: Project, corset: PieceResult[], warnings: string[]) {
   const { m } = project;
   const bedPieces = corset.filter((c) => c.cupLine && indexOfId(c.out, c.cupLine.from) >= 0 && indexOfId(c.out, c.cupLine.to) >= 0);
@@ -575,6 +602,31 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
       trueSize: scale ? scaleCupPiece(p.outline, scale.rim, scale.depth) : undefined,
     }));
   }
+  // Seams sewn together keep their lengths matched (as on the original pattern). Scaling across and toward the apex by
+  // different amounts lengthens seams that run in different directions differently (e.g. an upper piece's straight
+  // bottom edge against the lower pieces' slanting top edges), so each piece gets a small extra even scale: as close
+  // to 1 as possible, with every common line's two sides in their original proportion and the rim still fitting.
+  const topo = cupTopology(cupPieces.map((c) => ({ piece: c.piece, o: c.orig })));
+  if (cupPieces.length > 1 && rimOriginal > 0) {
+    const n = cupPieces.length;
+    const rows: { a: number[]; b: number }[] = [];
+    for (const l of topo.lines) {
+      if (!l.sides[0].length || !l.sides[1].length) continue;
+      const orig = (k: 0 | 1) => l.sides[k].reduce((t, e) => t + rangeLength(cupPieces[e.pi].orig, e.range), 0);
+      const k = orig(1) > 1e-6 ? orig(0) / orig(1) : 1;
+      const a = new Array(n).fill(0);
+      for (const e of l.sides[0]) a[e.pi] += rangeLength(cupPieces[e.pi].out, e.range);
+      for (const e of l.sides[1]) a[e.pi] -= k * rangeLength(cupPieces[e.pi].out, e.range);
+      rows.push({ a, b: 0 });
+    }
+    if (rows.length) {
+      const rimRow = cupPieces.map((c) => rimLength(c.out, c.piece));
+      rows.push({ a: rimRow, b: rimRow.reduce((t, x) => t + x, 0) });
+      const c = evenScales(n, rows);
+      if (c.every((x) => Number.isFinite(x) && x > 0.5 && x < 2))
+        cupPieces = cupPieces.map((cp, i) => (Math.abs(c[i] - 1) < 1e-9 ? cp : { ...cp, out: scaleCupPiece(cp.out, c[i], c[i]) }));
+    }
+  }
   const rimTrueSize = scale && rimOriginal > 0 ? cupPieces.reduce((s, c) => s + rimLength(c.trueSize!, c.piece), 0) : undefined;
   if (rimTrueSize != null && bedPieces.length && Math.abs(rimTrueSize - bedFinal) > 1)
     warnings.push(
@@ -583,7 +635,6 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
   const rimFinal = cupPieces.reduce((s, c) => s + rimLength(c.out, c.piece), 0);
 
   // common lines: edges with the same label are sewn together; the two sides' total lengths must match
-  const topo = cupTopology(cupPieces.map((c) => ({ piece: c.piece, o: c.orig })));
   const cupSeams = topo.lines.map((l) => ({
     label: l.label,
     lengths: ([0, 1] as const).flatMap((side) =>
