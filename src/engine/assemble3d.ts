@@ -1324,14 +1324,16 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
 
 /**
  * The sewn cup in space, like fabric in garment software: starting from its pieces laid on the breast, every piece
- * keeps its pattern size (mesh edges hold their lengths) and resists bending like stiffened fabric, the seams stay closed, the rim
+ * keeps its pattern size (mesh edges hold their lengths) and resists bending like foam-lined fabric, the seams stay closed, the rim
  * stays on the cup line, and a gentle pressure from inside fills the cup out to the shape its pieces and seams make —
  * a round cup stays round, a pointed (bullet) cup comes to a point above the breast. With `onBreast` the cup can't sink
  * into the breast; without it the breast is ignored.
  */
-/** how firmly the draped cup resists bending: across neighbouring triangles, and along lines two cells long */
-const BEND = 0.5,
-  STIFF = 0.6;
+/** how firmly the draped cup resists bending, like foam-lined fabric: across neighbouring triangles, and along
+ * straight lines two and four cells long (the long ones keep curves wide and smooth) */
+const BEND = 0.9,
+  STIFF = 1,
+  FOAM = 0.8;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1370,6 +1372,7 @@ function drape(
         nb[a].add(b);
         nb[b].add(a);
       }
+    const two: number[][] = [];
     nb.forEach((ns, b) => {
       for (const a of ns)
         for (const c of ns) {
@@ -1378,7 +1381,23 @@ function drape(
             uy = g.pts[a].y - g.pts[b].y,
             wx = g.pts[c].x - g.pts[b].x,
             wy = g.pts[c].y - g.pts[b].y;
-          if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.85) links.push([a, c, L(a, c), STIFF]);
+          if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.85) {
+            links.push([a, c, L(a, c), STIFF]);
+            (two[a] ??= []).push(c);
+            (two[c] ??= []).push(a);
+          }
+        }
+    });
+    // two straight two-cell links end to end make a four-cell one
+    two.forEach((ends, b) => {
+      for (const a of ends)
+        for (const c of ends) {
+          if (a >= c) continue;
+          const ux = g.pts[a].x - g.pts[b].x,
+            uy = g.pts[a].y - g.pts[b].y,
+            wx = g.pts[c].x - g.pts[b].x,
+            wy = g.pts[c].y - g.pts[b].y;
+          if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.9) links.push([a, c, L(a, c), FOAM]);
         }
     });
     return { g, X: pc.X, V: pc.X.map((q) => surf(q, 0)), q: pc.X.map((q) => ({ ...q })), links };
