@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { gapAt, originalResult, type SolveResult } from '../engine/solve';
-import { assemble, type Mesh3, type V3 } from '../engine/assemble3d';
+import { assemble, type Mesh3, type RimAnchor, type V3 } from '../engine/assemble3d';
 import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
 import { formatSize } from '../engine/sizing';
 
@@ -50,6 +50,7 @@ export default function Corset3D({ project, result, error }: Props) {
   const [showCup, setShowCup] = useState(true);
   const [wire, setWire] = useState(false);
   const [onBreast, setOnBreast] = useState(true);
+  const [rimAnchor, setRimAnchor] = useState<RimAnchor>('start');
   const [original, setOriginal] = useState(false);
   const tip = useRef<HTMLDivElement>(null);
   const view = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; group: THREE.Group; framed: boolean } | null>(null);
@@ -65,12 +66,12 @@ export default function Corset3D({ project, result, error }: Props) {
   const asm = useMemo(() => {
     if (!shown) return null;
     try {
-      return assemble(shown, { depthRatio: depth, gap, breast: onBreast });
+      return assemble(shown, { depthRatio: depth, gap, breast: onBreast, rimAnchor });
     } catch (e) {
       console.error(e);
       return null;
     }
-  }, [shown, depth, gap, onBreast]);
+  }, [shown, depth, gap, onBreast, rimAnchor]);
   const size = shown?.cup ? (shown.cup.targetSize ?? shown.cup.originalSize) : undefined;
 
   // set up three.js once
@@ -268,6 +269,13 @@ export default function Corset3D({ project, result, error }: Props) {
         <label title="On: a breast of the measured bra size guides the cup as it takes shape. Off: the cup stands on its own, in the shape its pieces make.">
           <input type="checkbox" checked={onBreast} onChange={(e) => setOnBreast(e.target.checked)} /> Breast
         </label>
+        <label title="The cup rim is laid along the cup line at its own length. Anchor at start: from the centre front end, any extra running on past the side end. Anchor at end: ending at the side end, any extra running on past the centre front.">
+          Cup rim{' '}
+          <select value={rimAnchor} onChange={(e) => setRimAnchor(e.target.value as RimAnchor)}>
+            <option value="start">anchored at CF</option>
+            <option value="end">anchored at side</option>
+          </select>
+        </label>
         <label>
           <input type="checkbox" checked={wire} onChange={(e) => setWire(e.target.checked)} /> Wireframe
         </label>
@@ -288,6 +296,7 @@ export default function Corset3D({ project, result, error }: Props) {
               {!l.resolved && ' (guessed)'}
             </span>
           ))}
+          {asm.cupInfo.fit && <span>{asm.cupInfo.fit}</span>}
           {asm.cupInfo.notes.map((n, i) => (
             <span key={i} className="bad">
               {n}

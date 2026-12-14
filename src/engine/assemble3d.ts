@@ -57,6 +57,8 @@ export interface CupInfo {
   rimOrder: string[];
   lines: { label: string; a: string[]; b: string[]; resolved: boolean }[];
   notes: string[];
+  /** how the cup rim lies along the cup line, when their lengths differ */
+  fit?: string;
 }
 
 export interface CupPiece3 {
@@ -76,7 +78,11 @@ export interface AssembleOpts {
   cell?: number;
   /** the cup rests on the breast (it can't sink into it); off: the cup stands on its own, shaped only by its pieces */
   breast?: boolean;
+  /** where the cup rim is laid along the cup line, at its own length: from the centre front end ('start', default)
+   * or ending at the side end ('end'); whatever is longer than the cup line runs on past its other end */
+  rimAnchor?: RimAnchor;
 }
+export type RimAnchor = 'start' | 'end';
 
 const idsPolyline = (o: Anchor[], ids: string[], k = 12): Vec[] => {
   const pts: Vec[] = [];
@@ -431,7 +437,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   let placed: Placed = { pieces: [], lines: [] };
   if (dm)
     try {
-      placed = placeCupPieces(r, rimSH, dm.surf, dm.up, cell, opts.breast ?? true, dm.body);
+      placed = placeCupPieces(r, rimSH, dm.surf, dm.up, cell, opts.breast ?? true, dm.body, opts.rimAnchor ?? 'start');
     } catch (e) {
       // keep the corset visible if the cup cannot be put together
       console.error(e);
@@ -671,9 +677,17 @@ class SurfPath {
       n = q.length;
     if (n < 2) return q[0];
     const s = f * this.total;
+    if (s < 0 || s > this.total) {
+      // past an end: carry on in the direction of the last 1.5 cm or so
+      const end = s < 0 ? 0 : this.total,
+        inner = s < 0 ? Math.min(this.total, 1.5) : Math.max(0, this.total - 1.5);
+      const a = this.at(inner / this.total),
+        b = this.at(end / this.total);
+      const t = (s - end) / (Math.abs(end - inner) || 1e-9);
+      return { x: b.x + (b.x - a.x) * t, y: b.y + (b.y - a.y) * t };
+    }
     let i = 0;
-    if (s <= 0) i = 0;
-    else if (s >= this.total) i = n - 2;
+    if (s >= this.total) i = n - 2;
     else while (i < n - 2 && L[i + 1] < s) i++;
     const seg = L[i + 1] - L[i] || 1e-9;
     const t = (s - L[i]) / seg;
@@ -882,6 +896,7 @@ function placeCupPieces(
   cell: number,
   onBreast: boolean,
   body: (q: Vec) => V3,
+  anchor: RimAnchor,
 ): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
   type CR = (typeof r.cups)[number];
   const cups = r.cups;
@@ -914,7 +929,18 @@ function placeCupPieces(
   const rLen = rims.map((s) => plLen(s.pl));
   const rTot = rLen.reduce((a, b) => a + b, 0) || 1;
   const rOff = rLen.map((_, k) => rLen.slice(0, k).reduce((a, b) => a + b, 0));
-  const rimAt = (k: number, f: number) => CL.at((rOff[k] + f * rLen[k]) / rTot);
+  // The cup line is a path the rim is laid along at its own length (not stretched or squeezed to fit): from the
+  // centre front end, or so that it ends at the side end; a rim longer than the cup line runs on past the other end
+  // in the same direction, a shorter one leaves part of the cup line bare.
+  const s0 = anchor === 'end' ? CL.total - rTot : 0;
+  const rimAt = (k: number, f: number) => CL.at((s0 + rOff[k] + f * rLen[k]) / CL.total);
+  const over = rTot - CL.total;
+  if (Math.abs(over) >= 0.1) {
+    const cm = (v: number) => `${Math.abs(v).toFixed(1)} cm`;
+    info.fit =
+      `Cup rim ${rTot.toFixed(1)} cm, cup line ${CL.total.toFixed(1)} cm: laid from the ${anchor === 'end' ? 'side' : 'centre front'} end; ` +
+      (over > 0 ? `${cm(over)} runs on past the ${anchor === 'end' ? 'centre front' : 'side'} end.` : `${cm(over)} of the cup line is left bare at the ${anchor === 'end' ? 'centre front' : 'side'} end.`);
+  }
   const mid = rimSH[Math.floor(rimSH.length / 2)];
   const below = { x: mid.x - up.x * 40, y: mid.y - up.y * 40 };
   const centroid = (c: CR) => {

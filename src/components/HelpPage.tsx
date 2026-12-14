@@ -58,7 +58,7 @@ export function HelpPage() {
             keeps its pattern size and resists bending, like a foam-lined cup, so it takes the shape its pieces make. A round cup stays round; a
             pointed (bullet) cup comes to a point and may stand above the breast. <i>Breast</i> on: the breast holds the cup out
             while it takes shape, as a guide, not a mould; the fabric then settles at its own size, so a cup that is too small
-            for the breast shows the breast through it. Off: the cup stands on its own. <i>Resized / Original pattern</i> switches between the resized corset and the pattern as drawn (with the breast
+            for the breast shows the breast through it. Off: the cup stands on its own. <i>Cup rim</i>: the cup line is a path the rim is laid along at its own length, never stretched or squeezed to fit. <i>Anchored at CF</i> starts the rim at the centre front end, so a longer rim runs on past the side end along the same line; <i>anchored at side</i> ends it at the side end, the extra running on past the centre front. A shorter rim leaves the other end of the cup line bare. <i>Resized / Original pattern</i> switches between the resized corset and the pattern as drawn (with the breast
             for the pattern's own cup size), so you can compare them. The girth at each line is shown below the model. Drag to turn, scroll to zoom; point at a cup piece, seam or line to see its name. Use it to check
             proportions, not fit.
           </li>
