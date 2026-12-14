@@ -74,6 +74,8 @@ export interface AssembleOpts {
   gap: number;
   /** mesh cell size, cm */
   cell?: number;
+  /** the cup rests on the breast (it can't sink into it); off: the cup stands on its own, shaped only by its pieces */
+  breast?: boolean;
 }
 
 const idsPolyline = (o: Anchor[], ids: string[], k = 12): Vec[] => {
@@ -415,7 +417,7 @@ export function assemble(r: SolveResult, opts: AssembleOpts): Assembly {
   let placed: Placed = { pieces: [], lines: [] };
   if (dm)
     try {
-      placed = placeCupPieces(r, rimSH, dm.surf, dm.up, cell);
+      placed = placeCupPieces(r, rimSH, dm.surf, dm.up, cell, opts.breast ?? true, dm.body);
     } catch (e) {
       // keep the corset visible if the cup cannot be put together
       console.error(e);
@@ -488,7 +490,7 @@ function dome(
   cell: number,
   volume: number,
   onBody: (s: number, h: number, lift?: number) => { v: V3; n: V3 },
-): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf }) | undefined {
+): (Mesh3 & { height: number; edge: V3[]; full: boolean; breast: Mesh3; up: Vec; surf: Surf; body: (q: Vec) => V3 }) | undefined {
   const p0 = rim[0],
     p1 = rim[rim.length - 1];
   const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
@@ -623,6 +625,8 @@ function dome(
     breast,
     up,
     surf: (q: Vec, extra = 0.03) => out(q, H * shapeAt(q) + extra),
+    /** the body beneath the breast */
+    body: (q: Vec) => out(q, 0.05),
   };
 }
 
@@ -862,6 +866,8 @@ function placeCupPieces(
   surf: Surf,
   up: Vec,
   cell: number,
+  onBreast: boolean,
+  body: (q: Vec) => V3,
 ): { pieces: CupPiece3[]; lines: { label: string; pts: V3[] }[]; info?: CupInfo } {
   type CR = (typeof r.cups)[number];
   const cups = r.cups;
@@ -1091,25 +1097,34 @@ function placeCupPieces(
     surf,
   );
 
+  // last, the sewn cup takes its own shape in space, resting on the breast or standing on its own
+  const draped = drape(
+    maps.map((f, pi) => (f ? { g: meshes[pi].g, X: meshes[pi].g.pts.map((q) => f(q)) } : undefined)),
+    welds,
+    surf,
+    onBreast,
+    body,
+  );
+
   const pieces: CupPiece3[] = [];
   cups.forEach((c, pi) => {
-    const f = maps[pi];
-    if (!f) {
+    const d = draped[pi];
+    if (!d) {
       info.notes.push(`${c.piece.name} isn't joined to the rim or to a placed piece, so it isn't shown.`);
       return;
     }
     const { poly, g } = meshes[pi];
     const positions: number[] = [];
-    for (const q of g.pts) {
-      const v = surf(f(q), 0.3);
+    g.pts.forEach((q) => {
+      const v = d.at(q, 0.04);
       positions.push(v.x, v.y, v.z);
-    }
+    });
     pieces.push({
       id: c.piece.id,
       name: c.piece.name,
       role: rimRanges(c.piece).length ? 'lower' : 'upper',
       mesh: { positions, indices: g.tri },
-      outline: densify(poly, 0.3).map((q) => surf(f(q), 0.36)),
+      outline: densify(poly, 0.3).map((q) => d.at(q, 0.08)),
     });
   });
   const lines = sides.map((L) => {
@@ -1117,8 +1132,8 @@ function placeCupPieces(
     const pts: V3[] = [];
     for (let k = 0; k <= 80; k++) {
       const q = locate(sd, k / 80);
-      const m = maps[q.e.pi];
-      if (m) pts.push(surf(m(q.p), 0.42));
+      const d = draped[q.e.pi];
+      if (d) pts.push(d.at(q.p, 0.12));
     }
     return { label: L.label, pts };
   });
@@ -1291,6 +1306,216 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
     if (!any) break;
   }
   return pieces.map((pc, pi) => (pc ? meshMap(pc.g, X[pi]) : undefined));
+}
+
+/**
+ * The sewn cup in space, like fabric in garment software: starting from its pieces laid on the breast, every piece
+ * keeps its pattern size (mesh edges hold their lengths) and resists bending a little, the seams stay closed, the rim
+ * stays on the cup line, and a gentle pressure from inside fills the cup out to the shape its pieces and seams make —
+ * a round cup stays round, a pointed (bullet) cup comes to a point above the breast. With `onBreast` the cup can't sink
+ * into the breast; without it the breast is ignored.
+ */
+function drape(
+  pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
+  welds: Weld[],
+  surf: Surf,
+  onBreast: boolean,
+  body: (q: Vec) => V3,
+  iterations = 240,
+): ({ at: (p: Vec, lift?: number) => V3 } | undefined)[] {
+  type Mesh = { g: { pts: Vec[]; tri: number[] }; X: Vec[]; V: V3[]; q: Vec[]; links: [number, number, number, number][]; side?: number };
+  const meshes: (Mesh | undefined)[] = pieces.map((pc) => {
+    if (!pc) return undefined;
+    const { g } = pc;
+    const L = (a: number, b: number) => Math.hypot(g.pts[a].x - g.pts[b].x, g.pts[a].y - g.pts[b].y);
+    // stretch: the triangles' edges; bending: across each pair of triangles sharing an edge (flat on the pattern)
+    const links: [number, number, number, number][] = [];
+    const opposite = new Map<string, number>();
+    for (let k = 0; k < g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = g.tri[k + j],
+          b = g.tri[k + ((j + 1) % 3)],
+          c = g.tri[k + ((j + 2) % 3)];
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        const o = opposite.get(key);
+        if (o === undefined) {
+          opposite.set(key, c);
+          links.push([a, b, L(a, b), 1]);
+        } else links.push([o, c, L(o, c), 0.3]);
+      }
+    return { g, X: pc.X, V: pc.X.map((q) => surf(q, 0)), q: pc.X.map((q) => ({ ...q })), links };
+  });
+  const pinned = welds.filter((w) => w.target).map((w) => ({ vs: w.vs, t: surf(w.target!, 0) }));
+  const sewn = welds.filter((w) => !w.target);
+  const fixed = meshes.map((m) => new Uint8Array(m ? m.V.length : 0));
+  for (const w of pinned) for (const v of w.vs) if (meshes[v.pi]) fixed[v.pi][v.vi] = 1;
+  const weld = () => {
+    for (const w of pinned) for (const v of w.vs) if (meshes[v.pi]) meshes[v.pi]!.V[v.vi] = { ...w.t };
+    for (const w of sewn) {
+      const vs = w.vs.filter((v) => meshes[v.pi]);
+      if (vs.length < 2) continue;
+      const c = { x: 0, y: 0, z: 0 };
+      for (const v of vs) {
+        const p = meshes[v.pi]!.V[v.vi];
+        c.x += p.x / vs.length;
+        c.y += p.y / vs.length;
+        c.z += p.z / vs.length;
+      }
+      for (const v of vs) if (!fixed[v.pi][v.vi]) meshes[v.pi]!.V[v.vi] = { ...c };
+    }
+  };
+  /** outward (away from the body) at each mesh point, from the breast's lift direction at the point beneath it */
+  const outDir = (q: Vec) => v3.sub(surf(q, 1), surf(q, 0));
+  const normals = (m: Mesh) => {
+    const N = m.V.map(() => ({ x: 0, y: 0, z: 0 }));
+    for (let k = 0; k < m.g.tri.length; k += 3) {
+      const [a, b, c] = [m.g.tri[k], m.g.tri[k + 1], m.g.tri[k + 2]];
+      const n = v3.cross(v3.sub(m.V[b], m.V[a]), v3.sub(m.V[c], m.V[a]));
+      for (const i of [a, b, c]) (N[i].x += n.x), (N[i].y += n.y), (N[i].z += n.z);
+    }
+    // all of a piece's triangles turn the same way; face its normals outward
+    if (!m.side) {
+      let s = 0;
+      m.V.forEach((_, i) => (s += v3.dot(N[i], outDir(m.q[i]))));
+      m.side = s >= 0 ? 1 : -1;
+    }
+    return N.map((n) => {
+      const l = Math.hypot(n.x, n.y, n.z) || 1;
+      const k = m.side! / l;
+      return { x: n.x * k, y: n.y * k, z: n.z * k };
+    });
+  };
+  /** follow each point's place on the breast beneath it; on the breast, push it back out if it went in */
+  const h = 0.05;
+  const track = (m: Mesh, pi: number, collide: boolean) => {
+    m.V.forEach((v, i) => {
+      for (let pass = 0; pass < 1; pass++) {
+        const q = m.q[i];
+        const S = surf(q, 0),
+          d = outDir(q),
+          a = surf({ x: q.x + h, y: q.y }, 0),
+          b = surf({ x: q.x, y: q.y + h }, 0);
+        const u = v3.sub(a, S),
+          w = v3.sub(b, S);
+        const r = v3.sub(v, S);
+        const above = v3.dot(r, d);
+        const t = { x: r.x - d.x * above, y: r.y - d.y * above, z: r.z - d.z * above };
+        const uu = v3.dot(u, u),
+          uw = v3.dot(u, w),
+          ww = v3.dot(w, w),
+          det = uu * ww - uw * uw || 1e-12;
+        const tu = v3.dot(u, t),
+          tw = v3.dot(w, t);
+        m.q[i] = { x: q.x + (h * (ww * tu - uw * tw)) / det, y: q.y + (h * (uu * tw - uw * tu)) / det };
+        if (fixed[pi][i]) continue;
+        if (collide && above < 0) m.V[i] = { x: v.x - d.x * above, y: v.y - d.y * above, z: v.z - d.z * above };
+        else {
+          // never through the body itself
+          const overBody = v3.dot(v3.sub(v, body(m.q[i])), d);
+          if (overBody < 0) m.V[i] = { x: v.x - d.x * overBody, y: v.y - d.y * overBody, z: v.z - d.z * overBody };
+        }
+      }
+    });
+  };
+  weld();
+  for (let it = 0; it < iterations; it++) {
+    const pressure = it < iterations - 20 ? 0.012 : 0; // the last rounds settle without it
+    meshes.forEach((m, pi) => {
+      if (!m) return;
+      if (pressure) {
+        const N = normals(m);
+        m.V.forEach((v, i) => {
+          if (!fixed[pi][i]) m.V[i] = { x: v.x + N[i].x * pressure, y: v.y + N[i].y * pressure, z: v.z + N[i].z * pressure };
+        });
+      }
+      // the cloth itself, on flat arrays (the hot loop)
+      const n = m.V.length,
+        P = new Float64Array(3 * n),
+        F = fixed[pi],
+        Ls = m.links;
+      for (let i = 0; i < n; i++) (P[3 * i] = m.V[i].x), (P[3 * i + 1] = m.V[i].y), (P[3 * i + 2] = m.V[i].z);
+      for (let rep = 0; rep < 6; rep++)
+        for (let li = 0; li < Ls.length; li++) {
+          const [a, b, L0, k] = Ls[li];
+          const ia = 3 * a,
+            ib = 3 * b;
+          const dx = P[ib] - P[ia],
+            dy = P[ib + 1] - P[ia + 1],
+            dz = P[ib + 2] - P[ia + 2];
+          const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (len < 1e-9) continue;
+          // bending links only resist folding (getting shorter than flat), never pull the cloth flat-tight
+          if (k < 1 && len > L0) continue;
+          const fa = F[a] ? 0 : 1,
+            fb = F[b] ? 0 : 1;
+          if (!fa && !fb) continue;
+          const c = (k * (len - L0)) / len / (fa + fb);
+          if (fa) (P[ia] += dx * c), (P[ia + 1] += dy * c), (P[ia + 2] += dz * c);
+          if (fb) (P[ib] -= dx * c), (P[ib + 1] -= dy * c), (P[ib + 2] -= dz * c);
+        }
+      for (let i = 0; i < n; i++) m.V[i] = { x: P[3 * i], y: P[3 * i + 1], z: P[3 * i + 2] };
+      // The breast holds the cup out while it takes shape (a suggestion, not a mould): without the breast the cup is
+      // let go after that, and in the last rounds the fabric settles at its own size either way, so a cup too small
+      // for the breast shows it poking through rather than being stretched over it.
+      if (it % 4 === 3 || it === iterations - 1) track(m, pi, it < (onBreast ? iterations - 60 : iterations * 0.4));
+    });
+    weld();
+  }
+  return meshes.map((m) => {
+    if (!m) return undefined;
+    const N = normals(m);
+    const bary = baryOf(m.g);
+    return {
+      at: (p: Vec, lift = 0) => {
+        let x = 0,
+          y = 0,
+          z = 0;
+        for (const [i, w] of bary(p)) {
+          x += w * (m.V[i].x + N[i].x * lift);
+          y += w * (m.V[i].y + N[i].y * lift);
+          z += w * (m.V[i].z + N[i].z * lift);
+        }
+        return { x, y, z };
+      },
+    };
+  });
+}
+
+/** barycentric weights of a pattern point over the mesh's vertices (exact at a vertex) */
+function baryOf(g: { pts: Vec[]; tri: number[] }): (p: Vec) => [number, number][] {
+  const index = new Map(g.pts.map((q, i) => [`${q.x},${q.y}`, i]));
+  return (p) => {
+    const i = index.get(`${p.x},${p.y}`);
+    if (i !== undefined) return [[i, 1]];
+    let best = -Infinity,
+      res: [number, number][] = [[0, 1]];
+    for (let k = 0; k < g.tri.length; k += 3) {
+      const [ia, ib, ic] = [g.tri[k], g.tri[k + 1], g.tri[k + 2]];
+      const a = g.pts[ia],
+        b = g.pts[ib],
+        c = g.pts[ic];
+      const den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+      if (Math.abs(den) < 1e-12) continue;
+      const u = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / den;
+      const v = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / den;
+      const w = 1 - u - v;
+      const m = Math.min(u, v, w);
+      if (m > best) {
+        best = m;
+        const uc = Math.max(0, u),
+          vc = Math.max(0, v),
+          wc = Math.max(0, w),
+          sm = uc + vc + wc || 1;
+        res = [
+          [ia, uc / sm],
+          [ib, vc / sm],
+          [ic, wc / sm],
+        ];
+        if (m >= 0) return res;
+      }
+    }
+    return res;
+  };
 }
 
 /** a map from pattern points to the positions given for the mesh's vertices (barycentric in between) */

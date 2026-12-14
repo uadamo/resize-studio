@@ -53,10 +53,12 @@ export function HelpPage() {
             side around an oval body, keeping their widths and lengths. Both halves are shown with the lacing gap and laces. The
             breast sits on the cup line and holds the average measured volume for the bra size (about 225 ml for 75A, 425 ml for 75B,
             700 ml for 75C, 950 ml for 75D; each band step adds half a cup step), in a teardrop shape: full and round below the nipple,
-            a straight slope above it. Its projection is whatever that volume needs over the cup line. The cup pieces are laid
-            over it: pieces whose rim is their main edge along the cup line; a piece with only a short rim (such as an upper piece
-            reaching centre front) from the line it shares with those, on the far side of it, so it goes up. Everything is
-            joined along the common lines by their start and end points. <i>Resized / Original pattern</i> switches between the resized corset and the pattern as drawn (with the breast
+            a straight slope above it. Its projection is whatever that volume needs over the cup line. The cup pieces are sewn together along their
+            common lines with the rim on the cup line, then the cup settles like stiffened fabric filled out from inside: each piece
+            keeps its pattern size and resists folding, so the cup takes the shape its pieces make. A round cup stays round; a
+            pointed (bullet) cup comes to a point and may stand above the breast. <i>Breast</i> on: the breast holds the cup out
+            while it takes shape, as a guide, not a mould; the fabric then settles at its own size, so a cup that is too small
+            for the breast shows the breast through it. Off: the cup stands on its own. <i>Resized / Original pattern</i> switches between the resized corset and the pattern as drawn (with the breast
             for the pattern's own cup size), so you can compare them. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
             proportions, not fit.
           </li>
