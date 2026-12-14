@@ -1390,11 +1390,10 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
  * into the breast; without it the breast is ignored.
  */
 /** how firmly the draped cup resists bending, like foam-lined fabric: across neighbouring triangles, and along
- * straight lines two, four and eight cells long (the long ones keep curves wide and smooth) */
-const BEND = 1,
+ * straight lines two and four cells long (the long ones keep curves wide and smooth) */
+const BEND = 0.9,
   STIFF = 1,
-  FOAM = 1,
-  FOAM_LONG = 0.9;
+  FOAM = 0.8;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1449,27 +1448,18 @@ function drape(
           }
         }
     });
-    // two straight links end to end make one twice as long: two cells → four → eight
-    const longer = (ends: number[][], k: number) => {
-      const next: number[][] = [];
-      ends.forEach((es, b) => {
-        for (const a of es)
-          for (const c of es) {
-            if (a >= c) continue;
-            const ux = g.pts[a].x - g.pts[b].x,
-              uy = g.pts[a].y - g.pts[b].y,
-              wx = g.pts[c].x - g.pts[b].x,
-              wy = g.pts[c].y - g.pts[b].y;
-            if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.9) {
-              links.push([a, c, L(a, c), k]);
-              (next[a] ??= []).push(c);
-              (next[c] ??= []).push(a);
-            }
-          }
-      });
-      return next;
-    };
-    longer(longer(two, FOAM), FOAM_LONG);
+    // two straight two-cell links end to end make a four-cell one
+    two.forEach((ends, b) => {
+      for (const a of ends)
+        for (const c of ends) {
+          if (a >= c) continue;
+          const ux = g.pts[a].x - g.pts[b].x,
+            uy = g.pts[a].y - g.pts[b].y,
+            wx = g.pts[c].x - g.pts[b].x,
+            wy = g.pts[c].y - g.pts[b].y;
+          if ((ux * wx + uy * wy) / (Math.hypot(ux, uy) * Math.hypot(wx, wy) || 1) < -0.9) links.push([a, c, L(a, c), FOAM]);
+        }
+    });
     return { g, X: pc.X, V: pc.X.map((q) => surf(q, 0)), q: pc.X.map((q) => ({ ...q })), links };
   });
   const pinned = welds.filter((w) => w.target).map((w) => ({ vs: w.vs, t: surf(w.target!, 0) }));
