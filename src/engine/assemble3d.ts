@@ -1460,7 +1460,9 @@ const BEND = 0.9,
   STIFF = 1,
   FOAM = 0.8,
   /** across the seams: a little firmer than the fabric, like seam allowances pressed together */
-  SEAM = 0.5;
+  SEAM = 0.5,
+  /** the foam evening out ripples and dents (per round; under 0.25 to stay stable) */
+  FAIR = 0.2;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1672,12 +1674,77 @@ function drape(
       }
     });
   };
-  weld();
-  for (let it = 0; it < iterations; it++) {
-    const pressure = it < iterations - 20 ? 0.012 : 0; // the last rounds settle without it
+  // Foam keeps the fabric from rippling or denting: it evens out changes in curvature (a thin-plate fairing across
+  // the surface, moving points only in and out), so the cup stays in smooth rounded curves — it can still be domed
+  // or pointed, but small bumps and dents flatten out.
+  const ring1 = meshes.map((m) => {
+    if (!m) return [];
+    const nb = m.V.map(() => new Set<number>());
+    for (let k = 0; k < m.g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = m.g.tri[k + j],
+          b = m.g.tri[k + ((j + 1) % 3)];
+        nb[a].add(b);
+        nb[b].add(a);
+      }
+    return nb.map((x) => [...x]);
+  });
+  const edge = meshes.map((m) => {
+    const out = new Uint8Array(m ? m.V.length : 0);
+    if (!m) return out;
+    const uses = new Map<string, number>();
+    for (let k = 0; k < m.g.tri.length; k += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = m.g.tri[k + j],
+          b = m.g.tri[k + ((j + 1) % 3)];
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        uses.set(key, (uses.get(key) ?? 0) + 1);
+      }
+    for (const [key, n] of uses) if (n === 1) for (const v of key.split(',')) out[+v] = 1;
+    return out;
+  });
+  const fair = (strength: number) =>
     meshes.forEach((m, pi) => {
       if (!m) return;
-      if (pressure) {
+      const nb = ring1[pi],
+        V = m.V,
+        n = V.length;
+      const U = new Float64Array(3 * n);
+      for (let i = 0; i < n; i++) {
+        const ns = nb[i];
+        if (!ns.length) continue;
+        let x = 0,
+          y = 0,
+          z = 0;
+        for (const j of ns) (x += V[j].x), (y += V[j].y), (z += V[j].z);
+        U[3 * i] = x / ns.length - V[i].x;
+        U[3 * i + 1] = y / ns.length - V[i].y;
+        U[3 * i + 2] = z / ns.length - V[i].z;
+      }
+      const N = normals(m);
+      for (let i = 0; i < n; i++) {
+        if (fixed[pi][i] || edge[pi][i]) continue;
+        const ns = nb[i];
+        let x = 0,
+          y = 0,
+          z = 0,
+          c = 0;
+        for (const j of ns) if (!edge[pi][j]) (x += U[3 * j]), (y += U[3 * j + 1]), (z += U[3 * j + 2]), c++;
+        if (!c) continue;
+        // the change in curvature here, in and out along the surface's normal
+        const bx = x / c - U[3 * i],
+          by = y / c - U[3 * i + 1],
+          bz = z / c - U[3 * i + 2];
+        const d = -strength * (bx * N[i].x + by * N[i].y + bz * N[i].z);
+        V[i] = { x: V[i].x + N[i].x * d, y: V[i].y + N[i].y * d, z: V[i].z + N[i].z * d };
+      }
+    });
+  weld();
+  for (let it = 0; it < iterations; it++) {
+    const pressure = 0.012; // a gentle fill from inside, as foam keeps the cup's shape
+    meshes.forEach((m, pi) => {
+      if (!m) return;
+      {
         const N = normals(m);
         m.V.forEach((v, i) => {
           if (!fixed[pi][i]) m.V[i] = { x: v.x + N[i].x * pressure, y: v.y + N[i].y * pressure, z: v.z + N[i].z * pressure };
@@ -1709,14 +1776,17 @@ function drape(
           if (fb) (P[ib] -= dx * c), (P[ib + 1] -= dy * c), (P[ib + 2] -= dz * c);
         }
       for (let i = 0; i < n; i++) m.V[i] = { x: P[3 * i], y: P[3 * i + 1], z: P[3 * i + 2] };
-      // The breast holds the cup out while it takes shape (a suggestion, not a mould): without the breast the cup is
-      // let go after that, and in the last rounds the fabric settles at its own size either way, so a cup too small
-      // for the breast shows it poking through rather than being stretched over it.
-      if (it % 4 === 3 || it === iterations - 1) track(m, pi, it < (onBreast ? iterations - 60 : iterations * 0.4));
+      // The breast fills the cup out to the end, so the cup never caves in where the breast would hold it out (a cup
+      // too small for it is stretched over it). Without the breast the cup only uses it as a start, and then stands
+      // on its own.
+      if (it % 4 === 3 || it === iterations - 1) track(m, pi, onBreast || it < iterations * 0.4);
     });
     firmSeams();
+    for (let r = 0; r < 4; r++) fair(FAIR); // a few gentle rounds: steady, and enough to smooth out ripples
     weld();
   }
+  // seam points shared by neighbouring stitches: a few more passes so every stitch closes
+  for (let r = 0; r < 8; r++) weld();
   return meshes.map((m) => {
     if (!m) return undefined;
     const N = normals(m);
