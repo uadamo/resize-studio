@@ -1,6 +1,7 @@
 import type { Anchor, CurveEdit } from '../model/types';
 import { lengthC, mul, norm, sub, tangentC, type Vec } from './geom';
-import { cubicBetween, forwardIds, indexOfId } from './outline';
+import { cubicBetween, forwardIds, indexOfId, rangeIds, rimRanges } from './outline';
+import type { Piece } from '../model/types';
 
 /**
  * Curve edits let the user re-shape the resized outline between two fixed points without moving
@@ -53,8 +54,11 @@ export function runHandles(o: Anchor[], run: Run): { a: Vec; b: Vec; A: Vec; B: 
   return { a: mul(t0, total / 3), b: mul(t1, -total / 3), A, B };
 }
 
-/** Replace edited runs by a single cubic with the user's handles; fixed points never move. */
-export function applyCurveEdits(o: Anchor[], edits: Record<string, CurveEdit> | undefined): Anchor[] {
+/**
+ * Replace edited runs by a single cubic with the user's handles; fixed points never move. At a point in `keepOther`
+ * the handle on the other side is left as it is (so the curve beyond, e.g. a cup rim, keeps its shape).
+ */
+export function applyCurveEdits(o: Anchor[], edits: Record<string, CurveEdit> | undefined, keepOther?: Set<string>): Anchor[] {
   if (!edits || !Object.keys(edits).length) return o;
   let out = o.map((a) => ({ ...a, hin: { ...a.hin }, hout: { ...a.hout } }));
   for (const run of runsOf(out)) {
@@ -71,8 +75,43 @@ export function applyCurveEdits(o: Anchor[], edits: Record<string, CurveEdit> | 
       const l = Math.hypot(other.x, other.y);
       return Math.hypot(h.x, h.y) > 1e-9 && l > 1e-9 ? mul(norm(h), -l) : other;
     };
-    if (A.smooth) A.hin = keep(A.hout, A.hin);
-    if (B.smooth) B.hout = keep(B.hin, B.hout);
+    if (A.smooth && !keepOther?.has(A.id)) A.hin = keep(A.hout, A.hin);
+    if (B.smooth && !keepOther?.has(B.id)) B.hout = keep(B.hin, B.hout);
   }
   return out;
+}
+
+/**
+ * What may be edited on a cup piece: the rim (its edges and every point on it) stays as it is, since it is fitted to
+ * the cup line; every other point can be moved and every other edge reshaped.
+ */
+export function cupLocks(o: Anchor[], piece: Piece): { points: Set<string>; runs: Set<string> } {
+  const points = new Set<string>(),
+    runs = new Set<string>();
+  for (const r of rimRanges(piece)) {
+    const ids = rangeIds(o, r);
+    ids.forEach((id) => points.add(id));
+    for (let k = 0; k + 1 < ids.length; k++) {
+      runs.add(`${ids[k]}>${ids[k + 1]}`);
+      runs.add(`${ids[k + 1]}>${ids[k]}`);
+    }
+  }
+  return { points, runs };
+}
+
+/** Move the points edited by hand (with their handles); locked points never move. */
+export function applyPointEdits(o: Anchor[], edits: Record<string, [number, number]> | undefined, locked: Set<string>): Anchor[] {
+  if (!edits || !Object.keys(edits).length) return o;
+  return o.map((a) => {
+    const e = edits[a.id];
+    return e && !locked.has(a.id) ? { ...a, x: a.x + e[0], y: a.y + e[1] } : a;
+  });
+}
+
+/** A cup piece's hand edits on its resized outline: points first, then curves; the rim is never touched. */
+export function applyCupEdits(o: Anchor[], piece: Piece): Anchor[] {
+  if (!piece.pointEdits && !piece.curveEdits) return o;
+  const lk = cupLocks(o, piece);
+  const curves = Object.fromEntries(Object.entries(piece.curveEdits ?? {}).filter(([k]) => !lk.runs.has(k)));
+  return applyCurveEdits(applyPointEdits(o, piece.pointEdits, lk.points), curves, lk.points);
 }

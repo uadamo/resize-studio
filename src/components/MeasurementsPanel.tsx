@@ -328,8 +328,12 @@ export function MeasurementsPanel({ project, setProject, pushHistory, result, er
           showTrueCup={!!m.showTrueCup}
           editCurves={editCurves}
           onEditStart={pushHistory}
-          onEdits={(pieceId, edits) =>
-            setProjectRef.current((pr) => ({ ...pr, pieces: pr.pieces.map((pc) => (pc.id === pieceId ? { ...pc, curveEdits: edits } : pc)) }))
+          onEdits={(pieceId, patch) =>
+            setProjectRef.current((pr) => ({
+              ...pr,
+              pieces: pr.pieces.map((pc) => (pc.id === pieceId ? { ...pc, ...patch } : pc)),
+              cupPieces: pr.cupPieces.map((pc) => (pc.id === pieceId ? { ...pc, ...patch } : pc)),
+            }))
           }
         />
       ) : null}

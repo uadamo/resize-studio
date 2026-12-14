@@ -16,7 +16,7 @@ import { deform, prepare, seamSectionLength, type DeformParams, type LineGeo, ty
 import { bbox, cubicBetween, forwardIds, indexOfId, rangeLength, rimLength, seamsOf, type Seams } from './outline';
 import { cupScale, sizeFromBody, type BreastModel } from './sizing';
 import { tangentC } from './geom';
-import { applyCurveEdits } from './curveEdits';
+import { applyCupEdits, applyCurveEdits } from './curveEdits';
 import { layoutEyelets, type EyeletLayout } from './eyelets';
 import { mirrorEdges, type Edge } from './seamMatch';
 import { moveCupHeights } from './cupHeight';
@@ -641,6 +641,8 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
         cupPieces = cupPieces.map((cp, i) => (Math.abs(c[i] - 1) < 1e-9 ? cp : { ...cp, out: scaleCupPiece(cp.out, c[i], c[i]) }));
     }
   }
+  // hand edits on the fitted cup (never on the rim)
+  cupPieces = cupPieces.map((cp) => ({ ...cp, out: applyCupEdits(cp.out, cp.piece) }));
   const rimTrueSize = scale && rimOriginal > 0 ? cupPieces.reduce((s, c) => s + rimLength(c.trueSize!, c.piece), 0) : undefined;
   if (rimTrueSize != null && bedPieces.length && Math.abs(rimTrueSize - bedFinal) > 1)
     warnings.push(

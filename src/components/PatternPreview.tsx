@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { add, sub, type Vec } from '../engine/geom';
-import { fromFrame, runHandles, runsOf, toFrame } from '../engine/curveEdits';
-import type { CurveEdit } from '../model/types';
+import { cupLocks, fromFrame, runHandles, runsOf, toFrame } from '../engine/curveEdits';
+import type { CurveEdit, Piece } from '../model/types';
 import { Canvas } from './Canvas';
 import type { SolveResult } from '../engine/solve';
 import type { LineGeo } from '../engine/deform';
@@ -21,15 +21,17 @@ interface Props {
   /** enable hand-shaping of the resized curves between fixed points */
   editCurves?: boolean;
   onEditStart?: () => void;
-  onEdits?: (pieceId: string, edits: Record<string, CurveEdit> | undefined) => void;
+  /** a piece's hand edits changed: its curves, and (cup pieces) its moved points */
+  onEdits?: (pieceId: string, patch: Partial<Pick<Piece, 'curveEdits' | 'pointEdits'>>) => void;
 }
 
-type Sel = { pieceId: string; key: string } | null;
+/** the selected edge (a run "fromId>toId") or, on a cup piece, the selected point (an anchor id) */
+type Sel = { pieceId: string; key: string; point?: boolean } | null;
 
 /** Canvas showing the resized pieces (solid) over the original ones (grey, dashed). */
 export function PatternPreview({ result, showOrig = true, showLines = true, showSa = false, exportOpts, showTrueCup = false, editCurves = false, onEditStart, onEdits }: Props) {
   const [sel, setSel] = useState<Sel>(null);
-  const drag = useRef<{ pieceId: string; key: string; end: 'a' | 'b' } | null>(null);
+  const drag = useRef<{ pieceId: string; key: string; end: 'a' | 'b' | 'pt' } | null>(null);
   // piece positions are frozen while dragging so the layout does not shift under the mouse
   const frozen = useRef<Map<string, { to: Vec; tn: Vec }> | null>(null);
   // placement: corset pieces aligned on their waist (CF-side point), cups below
@@ -103,10 +105,12 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
 
   if (!placed) return null;
   const pos = (id: string, to: Vec, tn: Vec) => frozen.current?.get(id) ?? { to, tn };
-  const corsetById = new Map(placed.corset.map((p) => [p.c.piece.id, p]));
+  const byId = new Map([...placed.corset, ...placed.cups].map((p) => [p.c.piece.id, p]));
+  // what may be edited on each cup piece: everything but the rim
+  const locks = new Map(placed.cups.map((p) => [p.c.piece.id, cupLocks(p.c.out, p.c.piece)]));
 
   const editOf = (pieceId: string, key: string): CurveEdit | null => {
-    const pr = corsetById.get(pieceId);
+    const pr = byId.get(pieceId);
     if (!pr) return null;
     const e = pr.c.piece.curveEdits?.[key];
     if (e) return e;
@@ -126,6 +130,13 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
       setSel({ pieceId, key });
       return false;
     }
+    if (k === 'pt') {
+      setSel({ pieceId, key, point: true });
+      frozen.current = new Map([...placed.corset, ...placed.cups].map((p) => [p.c.piece.id, pos(p.c.piece.id, p.to, p.tn)]));
+      drag.current = { pieceId, key, end: 'pt' };
+      onEditStart?.();
+      return true;
+    }
     if (k === 'ch') {
       frozen.current = new Map([...placed.corset, ...placed.cups].map((p) => [p.c.piece.id, pos(p.c.piece.id, p.to, p.tn)]));
       drag.current = { pieceId, key, end: el!.getAttribute('data-end') as 'a' | 'b' };
@@ -138,8 +149,18 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
   const onMove = (p: Vec) => {
     const d = drag.current;
     if (!d || !onEdits) return;
-    const pr = corsetById.get(d.pieceId);
+    const pr = byId.get(d.pieceId);
     if (!pr) return;
+    if (d.end === 'pt') {
+      // the point goes where the pointer is: its offset from where the resizing put it
+      const a = pr.c.out.find((x) => x.id === d.key);
+      if (!a) return;
+      const cur = pr.c.piece.pointEdits?.[d.key] ?? [0, 0];
+      const local = sub(p, pos(d.pieceId, pr.to, pr.tn).tn);
+      const off: [number, number] = [local.x - (a.x - cur[0]), local.y - (a.y - cur[1])];
+      onEdits(d.pieceId, { pointEdits: { ...(pr.c.piece.pointEdits ?? {}), [d.key]: off } });
+      return;
+    }
     const run = runsOf(pr.c.out).find((r) => r.key === d.key);
     const cur = editOf(d.pieceId, d.key);
     if (!run || !cur) return;
@@ -147,43 +168,60 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
     const local = sub(p, pos(d.pieceId, pr.to, pr.tn).tn);
     const h = sub(local, d.end === 'a' ? A : B);
     const next: CurveEdit = { ...cur, [d.end]: toFrame(h, A, B) };
-    onEdits(d.pieceId, { ...(pr.c.piece.curveEdits ?? {}), [d.key]: next });
+    onEdits(d.pieceId, { curveEdits: { ...(pr.c.piece.curveEdits ?? {}), [d.key]: next } });
   };
   const onUp = () => {
     drag.current = null;
     frozen.current = null;
   };
 
-  const selPiece = sel ? corsetById.get(sel.pieceId) : undefined;
-  const selEdited = !!(sel && selPiece?.c.piece.curveEdits?.[sel.key]);
-  const nEdits = placed.corset.reduce((n, p) => n + Object.keys(p.c.piece.curveEdits ?? {}).length, 0);
+  const selPiece = sel ? byId.get(sel.pieceId) : undefined;
+  const selEdited = !!(sel && (sel.point ? selPiece?.c.piece.pointEdits?.[sel.key] : selPiece?.c.piece.curveEdits?.[sel.key]));
+  const all = [...placed.corset, ...placed.cups];
+  const nEdits = all.reduce((n, p) => n + Object.keys(p.c.piece.curveEdits ?? {}).length + Object.keys(p.c.piece.pointEdits ?? {}).length, 0);
+  const without = <T,>(rec: Record<string, T> | undefined, key: string) => {
+    const e = { ...(rec ?? {}) };
+    delete e[key];
+    return Object.keys(e).length ? e : undefined;
+  };
 
   return (
     <>
         {editCurves && (
           <div className="curve-bar">
-            {sel ? (
+            {sel?.point ? (
+              <>
+                <span>{selPiece?.c.piece.name}: drag the point to move it. The rim and its points stay fixed.</span>
+                <button disabled={!selEdited} onClick={() => {
+                  if (!selPiece || !onEdits) return;
+                  onEditStart?.();
+                  onEdits(sel.pieceId, { pointEdits: without(selPiece.c.piece.pointEdits, sel.key) });
+                }}>Reset this point</button>
+              </>
+            ) : sel ? (
               <>
                 <span>
-                  {selPiece?.c.piece.name}: drag the blue handles to shape this curve. Its end points stay fixed.
+                  {selPiece?.c.piece.name}: drag the blue handles to shape this curve. Its end points stay where they are.
                 </span>
                 <button disabled={!selEdited} onClick={() => {
                   if (!selPiece || !onEdits) return;
                   onEditStart?.();
-                  const e = { ...(selPiece.c.piece.curveEdits ?? {}) };
-                  delete e[sel.key];
-                  onEdits(sel.pieceId, Object.keys(e).length ? e : undefined);
+                  onEdits(sel.pieceId, { curveEdits: without(selPiece.c.piece.curveEdits, sel.key) });
                 }}>Reset this curve</button>
               </>
             ) : (
-              <span>Click an edge between two fixed points (grey squares) to shape it.</span>
+              <span>
+                Click an edge between two points to shape it. On the cups, drag a round point to move it; the rim and its
+                points (squares) stay fixed.
+              </span>
             )}
             <button disabled={!nEdits} onClick={() => {
               if (!onEdits) return;
               onEditStart?.();
-              for (const p of placed.corset) if (p.c.piece.curveEdits) onEdits(p.c.piece.id, undefined);
+              for (const p of all)
+                if (p.c.piece.curveEdits || p.c.piece.pointEdits) onEdits(p.c.piece.id, { curveEdits: undefined, pointEdits: undefined });
               setSel(null);
-            }}>Reset all curves ({nEdits})</button>
+            }}>Reset all edits ({nEdits})</button>
           </div>
         )}
         <Canvas fit={fit} fitKey={String(result.corset.length + result.cups.length)} measure={!editCurves} onDown={onDown} onMove={onMove} onUp={onUp}>
@@ -191,7 +229,6 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
             <g>
               {[...placed.corset, ...placed.cups].map(({ c, ghosts, lines, ranges, to: to0, tn: tn0 }) => {
                 const { to, tn } = pos(c.piece.id, to0, tn0);
-                const isCorset = corsetById.has(c.piece.id);
                 return (
                 <g key={c.piece.id}>
                   {showOrig && (
@@ -246,12 +283,14 @@ export function PatternPreview({ result, showOrig = true, showLines = true, show
                     <text x={(bbox(c.out).minX + bbox(c.out).maxX) / 2} y={bbox(c.out).minY - 8 / view.s} fontSize={12 / view.s} textAnchor="middle" className="piece-label">
                       {c.piece.name}
                     </text>
-                    {editCurves && isCorset && (
+                    {editCurves && (
                       <CurveEditLayer
                         out={c.out}
                         pieceId={c.piece.id}
                         edited={c.piece.curveEdits ?? {}}
-                        sel={sel?.pieceId === c.piece.id ? sel.key : null}
+                        moved={c.piece.pointEdits ?? {}}
+                        locks={locks.get(c.piece.id)}
+                        sel={sel?.pieceId === c.piece.id ? sel : null}
                         s={view.s}
                       />
                     )}
@@ -281,10 +320,14 @@ export function Eyelets({ e }: { e: NonNullable<SolveResult['eyelets']> }) {
   );
 }
 
-function CurveEditLayer({ out, pieceId, edited, sel, s }: { out: Anchor[]; pieceId: string; edited: Record<string, CurveEdit>; sel: string | null; s: number }) {
-  const runs = runsOf(out);
+/**
+ * The edit handles on one piece. Corset pieces: every point is fixed, the edges between them can be shaped. Cup pieces
+ * (`locks` given): the rim and its points are fixed; every other point can be moved (round) and every other edge shaped.
+ */
+function CurveEditLayer({ out, pieceId, edited, moved, locks, sel, s }: { out: Anchor[]; pieceId: string; edited: Record<string, CurveEdit>; moved: Record<string, [number, number]>; locks?: { points: Set<string>; runs: Set<string> }; sel: { key: string; point?: boolean } | null; s: number }) {
+  const runs = runsOf(out).filter((run) => !locks?.runs.has(run.key));
   const r = 3.5 / s;
-  const selRun = runs.find((x) => x.key === sel);
+  const selRun = sel && !sel.point ? runs.find((x) => x.key === sel.key) : undefined;
   let handles: { A: Vec; B: Vec; a: Vec; b: Vec } | null = null;
   if (selRun) {
     const h = runHandles(out, selRun);
@@ -302,11 +345,27 @@ function CurveEditLayer({ out, pieceId, edited, sel, s }: { out: Anchor[]; piece
       {selRun && <path d={openPathD(out, selRun.ids)} className="curve-sel" vectorEffect="non-scaling-stroke" />}
       {out
         .filter((a) => !a.id.startsWith('sub'))
-        .map((a) => (
-          <rect key={a.id} x={a.x - r} y={a.y - r} width={2 * r} height={2 * r} className="fixed-pt" vectorEffect="non-scaling-stroke">
-            <title>Fixed point</title>
-          </rect>
-        ))}
+        .map((a) =>
+          locks && !locks.points.has(a.id) ? (
+            <circle
+              key={a.id}
+              cx={a.x}
+              cy={a.y}
+              r={r * 1.2}
+              className={`move-pt${moved[a.id] ? ' moved' : ''}${sel?.point && sel.key === a.id ? ' sel' : ''}`}
+              data-k="pt"
+              data-piece={pieceId}
+              data-key={a.id}
+              vectorEffect="non-scaling-stroke"
+            >
+              <title>Drag to move this point</title>
+            </circle>
+          ) : (
+            <rect key={a.id} x={a.x - r} y={a.y - r} width={2 * r} height={2 * r} className="fixed-pt" vectorEffect="non-scaling-stroke">
+              <title>{locks ? 'On the rim: fixed' : 'Fixed point'}</title>
+            </rect>
+          ),
+        )}
       {selRun && handles && (
         <g>
           {(['a', 'b'] as const).map((end) => {

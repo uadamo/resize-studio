@@ -6,7 +6,7 @@ interface Props {
   onResetCurves?: () => void;
 }
 
-/** Error card with ways out: undo the last change, or drop hand-made curve edits. */
+/** Error card with ways out: undo the last change, or drop hand edits (shaped curves, moved cup points). */
 export function SolveError({ error, onUndo, onResetCurves }: Props) {
   return (
     <div className="card error-card">
@@ -14,7 +14,7 @@ export function SolveError({ error, onUndo, onResetCurves }: Props) {
       <p>{error}</p>
       <div className="row wrap">
         {onUndo && <button onClick={onUndo}>Undo last change</button>}
-        {onResetCurves && <button onClick={onResetCurves}>Remove all curve edits</button>}
+        {onResetCurves && <button onClick={onResetCurves}>Remove all hand edits</button>}
       </div>
     </div>
   );

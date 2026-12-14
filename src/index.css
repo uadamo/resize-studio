@@ -605,6 +605,19 @@ details summary {
   stroke-width: 1;
   pointer-events: none;
 }
+.move-pt {
+  fill: #fff;
+  stroke: #2563eb;
+  stroke-width: 1.5;
+  cursor: move;
+}
+.move-pt.moved {
+  fill: #fde68a;
+  stroke: #d97706;
+}
+.move-pt.sel {
+  stroke-width: 3;
+}
 
 .error-card {
   border-color: #fca5a5;

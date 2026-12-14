@@ -79,11 +79,11 @@ export default function App() {
       return { result: solve(normalize(project)), error: null };
     } catch (e) {
       const msg = (e as Error).message ?? String(e);
-      // if hand-made curve edits are involved, fall back to the pattern without them
-      if (project.pieces.some((p) => p.curveEdits && Object.keys(p.curveEdits).length)) {
+      // if hand edits (curves, moved cup points) are involved, fall back to the pattern without them
+      if (hasEdits(project)) {
         try {
-          const r = solve(normalize({ ...project, pieces: project.pieces.map((p) => ({ ...p, curveEdits: undefined })) }));
-          r.warnings.unshift(`Curve edits could not be applied (${msg}); showing the pattern without them. Use "Reset all curves" to clear them.`);
+          const r = solve(normalize(withoutEdits(project)));
+          r.warnings.unshift(`Hand edits could not be applied (${msg}); showing the pattern without them. Use "Reset all edits" to clear them.`);
           return { result: r, error: null };
         } catch {
           /* fall through */
@@ -95,9 +95,9 @@ export default function App() {
 
   const resetCurves = () => {
     pushHistory();
-    setProjectState({ ...project, pieces: project.pieces.map((p) => ({ ...p, curveEdits: undefined })) });
+    setProjectState(withoutEdits(project));
   };
-  const hasCurves = project.pieces.some((p) => p.curveEdits && Object.keys(p.curveEdits).length);
+  const hasCurves = hasEdits(project);
 
   const openFile = async (f: File) => {
     try {
@@ -179,4 +179,13 @@ export default function App() {
       </main>
     </div>
   );
+}
+
+/** hand edits on the resized pattern: shaped curves (corset and cup pieces) and moved cup points */
+function hasEdits(p: Project) {
+  return [...p.pieces, ...p.cupPieces].some((pc) => Object.keys(pc.curveEdits ?? {}).length || Object.keys(pc.pointEdits ?? {}).length);
+}
+function withoutEdits(p: Project): Project {
+  const clear = (pc: Project['pieces'][number]) => ({ ...pc, curveEdits: undefined, pointEdits: undefined });
+  return { ...p, pieces: p.pieces.map(clear), cupPieces: p.cupPieces.map(clear) };
 }

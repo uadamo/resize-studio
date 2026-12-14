@@ -80,8 +80,10 @@ export interface Piece {
   grain?: number;
   /** first corset piece only: cut on the fold along its centre-front edge (no seam allowance there) */
   cutOnFold?: boolean;
-  /** corset pieces: hand-shaped curves of the resized outline, keyed "fromId>toId" (see engine/curveEdits) */
+  /** hand-shaped curves of the resized outline, keyed "fromId>toId" (see engine/curveEdits); on cup pieces never a rim edge */
   curveEdits?: Record<string, CurveEdit>;
+  /** cup pieces: points of the resized outline moved by hand (cm, x/y), keyed by anchor id; never a point on the rim */
+  pointEdits?: Record<string, [number, number]>;
 }
 
 /** Handles of one edited curve, in the chord frame (along, across) / chord length, so they follow resizing. */
