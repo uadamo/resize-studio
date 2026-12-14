@@ -646,3 +646,29 @@ function solveCups(project: Project, corset: PieceResult[], warnings: string[]) 
   };
   return { cupResult, cupPieces, corsetOut };
 }
+
+/**
+ * The result as the pattern was before resizing: every piece's original outline, lines and seams, the cups as drawn,
+ * eyelets laid out on the original back, and the breast for the pattern's own cup size. For showing the original
+ * corset next to the resized one.
+ */
+export function originalResult(r: SolveResult, project: Project): SolveResult {
+  const corset = r.corset.map((c) => ({ ...c, out: c.orig, lines: c.origLines, seams: c.seamsOrig }));
+  let eyelets: SolveResult['eyelets'];
+  const es = { ...DEFAULT_EYELETS, ...project.eyelets };
+  const cb = corset[corset.length - 1];
+  if (es.enabled && cb)
+    try {
+      const lay = layoutEyelets(cb.out, cb.seams.right, es);
+      if (lay) eyelets = { ...lay, pieceId: cb.piece.id };
+    } catch {
+      eyelets = undefined;
+    }
+  return {
+    ...r,
+    corset,
+    cups: r.cups.map((c) => ({ ...c, out: c.orig })),
+    cup: r.cup && { ...r.cup, targetSize: undefined },
+    eyelets,
+  };
+}

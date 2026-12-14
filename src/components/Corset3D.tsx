@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { gapAt, type SolveResult } from '../engine/solve';
+import { gapAt, originalResult, type SolveResult } from '../engine/solve';
 import { assemble, type Mesh3, type V3 } from '../engine/assemble3d';
 import { LINE_COLOR, LINE_LABEL, type Project } from '../model/types';
 import { formatSize } from '../engine/sizing';
@@ -39,6 +39,7 @@ export default function Corset3D({ project, result, error }: Props) {
   const [showLines, setShowLines] = useState(true);
   const [showCup, setShowCup] = useState(true);
   const [wire, setWire] = useState(false);
+  const [original, setOriginal] = useState(false);
   const view = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; group: THREE.Group; framed: boolean } | null>(null);
 
   const gap = useMemo(() => {
@@ -47,16 +48,18 @@ export default function Corset3D({ project, result, error }: Props) {
     return ks.length ? ks.reduce((s, k) => s + gapAt(project.m, k), 0) / ks.length : (project.m.lacingGap ?? 0);
   }, [project.m, result]);
 
+  // the pattern as resized, or as it was drawn
+  const shown = useMemo(() => (result && original ? originalResult(result, project) : result), [result, original, project]);
   const asm = useMemo(() => {
-    if (!result) return null;
+    if (!shown) return null;
     try {
-      return assemble(result, { depthRatio: depth, gap });
+      return assemble(shown, { depthRatio: depth, gap });
     } catch (e) {
       console.error(e);
       return null;
     }
-  }, [result, depth, gap]);
-  const size = result?.cup ? (result.cup.targetSize ?? result.cup.originalSize) : undefined;
+  }, [shown, depth, gap]);
+  const size = shown?.cup ? (shown.cup.targetSize ?? shown.cup.originalSize) : undefined;
 
   // set up three.js once
   useEffect(() => {
@@ -189,6 +192,14 @@ export default function Corset3D({ project, result, error }: Props) {
   return (
     <div className="panel view3d">
       <div className="view3d-bar">
+        <span className="view3d-which" role="group" aria-label="Which corset">
+          <button className={original ? '' : 'on'} aria-pressed={!original} onClick={() => setOriginal(false)}>
+            Resized
+          </button>
+          <button className={original ? 'on' : ''} aria-pressed={original} onClick={() => setOriginal(true)} title="The corset as the pattern pieces were drawn, before resizing">
+            Original pattern
+          </button>
+        </span>
         <label>
           Body depth{' '}
           <input type="range" min={0.55} max={1} step={0.01} value={depth} onChange={(e) => setDepth(+e.target.value)} /> {Math.round(depth * 100)}% of width
@@ -230,6 +241,7 @@ export default function Corset3D({ project, result, error }: Props) {
       {asm && (
         <div className="view3d-info">
           <span>
+            {original && <b>Original pattern: the pieces as drawn, before resizing, with the breast for the pattern's own cup size. </b>}
             Drag to turn, scroll to zoom, right-drag to pan. The pieces are wrapped around an oval body at each height, keeping their widths and lengths; the breast sits on the cup line and holds the average measured volume for the bra size, in a natural teardrop shape (full below the nipple, sloping above it). The cup pieces are laid over it: the pieces whose rim is their main edge along the cup line, the others hung from the line they share with those (e.g. an upper piece above the middle seam), and all joined along their common lines. If no rim is marked, the cup is shown as far up the breast as the cup pieces' area reaches. It is a preview of proportions, not a fitting.
           </span>
           {asm.girth.length > 0 && (

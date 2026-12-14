@@ -17,7 +17,7 @@ A browser app that resizes corset patterns, cups included, from body measurement
 4. **Result & export**: compare with the original, check the seam and cup report, and download a full-size PDF (A4/Letter, pieces packed onto as few pages as possible) or an SVG.
    - Seam allowance can differ for seams, top/bottom edges and centre back.
    - Notches at every reference-line crossing, grainlines, fold brackets and an optional modesty panel are included.
-5. **3D view**: the resized pieces wrapped around an oval body form, with both halves, lacing, reference lines and the cup pieces laid on a modelled breast. The breast holds the average measured volume for the bra size in a teardrop shape (see Method). Pieces whose rim is their main edge go along the cup line; others hang from the line they share with those, on its far side. All are joined along their common lines by start and end points. It shows proportions only, not fit.
+5. **3D view**: the resized pieces wrapped around an oval body form, with both halves, lacing, reference lines and the cup pieces laid on a modelled breast. The breast holds the average measured volume for the bra size in a teardrop shape (see Method). Pieces whose rim is their main edge go along the cup line; others hang from the line they share with those, on its far side. All are joined along their common lines by start and end points. A switch shows the original pattern as drawn instead, for comparison. It shows proportions only, not fit.
 
 Projects are saved automatically in the browser (IndexedDB). You can also save them to and load them from `.resize.json` files.
 

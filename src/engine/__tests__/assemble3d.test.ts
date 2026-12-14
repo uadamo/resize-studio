@@ -34,3 +34,19 @@ describe('3D assembly', () => {
     expect(a.cup!.full || Math.abs(A - cupArea) / cupArea < 0.05).toBe(true);
   });
 });
+
+describe('original corset in 3D', () => {
+  it('assembles the pattern as drawn, with the original girths', async () => {
+    const { demoProject } = await import('../../model/defaults');
+    const { solve, originalResult } = await import('../solve');
+    const { assemble } = await import('../assemble3d');
+    const p = demoProject();
+    const r = solve(p);
+    const o = originalResult(r, p);
+    expect(o.corset.every((c, i) => c.out === r.corset[i].orig)).toBe(true);
+    const a = assemble(o, { depthRatio: 0.78, gap: 0 });
+    const waist = (x: typeof a) => x.girth.find((g) => g.key === 'waist')!.cm;
+    const origWaist = r.lines.find((l) => l.key === 'waist')!.original; // full circumference
+    expect(Math.abs(waist(a) - origWaist)).toBeLessThan(1);
+  });
+});

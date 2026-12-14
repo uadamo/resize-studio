@@ -645,3 +645,23 @@ details summary {
 .directed-edge .edge-arrow { fill: none; stroke: #1f2328; stroke-width: 1.5; }
 .directed-edge .edge-label { fill: #0369a1; font-weight: 600; pointer-events: none; }
 .directed-edge polyline.range { fill: none; }
+
+.view3d-which {
+  display: inline-flex;
+  border: 1px solid #c9bdb5;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.view3d-which button {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  background: transparent;
+}
+.view3d-which button + button {
+  border-left: 1px solid #c9bdb5;
+}
+.view3d-which button.on {
+  background: var(--accent);
+  color: #fff;
+}

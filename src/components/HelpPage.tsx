@@ -55,7 +55,8 @@ export function HelpPage() {
             a straight slope above it. Its projection is whatever that volume needs over the cup line. The cup pieces are laid
             over it: pieces whose rim is their main edge along the cup line; a piece with only a short rim (such as an upper piece
             reaching centre front) from the line it shares with those, on the far side of it, so it goes up. Everything is
-            joined along the common lines by their start and end points. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
+            joined along the common lines by their start and end points. <i>Resized / Original pattern</i> switches between the resized corset and the pattern as drawn (with the breast
+            for the pattern's own cup size), so you can compare them. The girth at each line is shown below the model. Drag to turn, scroll to zoom. Use it to check
             proportions, not fit.
           </li>
         </ol>
