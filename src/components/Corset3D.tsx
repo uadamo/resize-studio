@@ -41,6 +41,9 @@ const COMMON_COLORS = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb', '#be123c'];
 const lineColor = (a: { cupInfo?: { lines: { label: string }[] } }, label: string) => COMMON_COLORS[Math.max(0, (a.cupInfo?.lines ?? []).findIndex((l) => l.label === label)) % COMMON_COLORS.length];
 
 const CUP_FABRIC = ['#f1dcd2', '#e6cabd', '#f6e8e1', '#dcbcad'];
+/** the modelled breast: solid, in a skin tone darker than the fabrics, set back a hair where the cup lies on it */
+const skin = () =>
+  new THREE.MeshStandardMaterial({ color: '#b97a5f', roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
 
 export default function Corset3D({ project, result, error }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -186,12 +189,9 @@ export default function Corset3D({ project, result, error }: Props) {
       if (showLines) for (const l of asm.lines) g.add(lineObj(l.pts, LINE_COLOR[l.key], mirror, `${LINE_LABEL[l.key]} line`));
       if (asm.cupLine.length) g.add(lineObj(asm.cupLine, '#db2777', mirror, asm.cupPieces.length ? 'Cup line (rim sewn here)' : 'Cup line'));
       if (showCup && asm.cupPieces.length) {
-        // the breast is see-through and drawn first; the cup pieces are drawn over it so it never shows through them
-        if (onBreast) {
-          const breast = new THREE.Mesh(geometry(asm.cup!.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false }));
-          breast.renderOrder = 1;
-          g.add(breast);
-        }
+        // the breast is solid and a darker skin tone, so any gap between the cup and the corset, or the breast poking
+        // through the cup, shows plainly
+        if (onBreast) g.add(new THREE.Mesh(geometry(asm.cup!.breast, mirror), skin()));
         asm.cupPieces.forEach((cp, i) => {
           const mat = new THREE.MeshStandardMaterial({ color: CUP_FABRIC[i % CUP_FABRIC.length], roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 1 });
           const mesh = new THREE.Mesh(geometry(cp.mesh, mirror), mat);
@@ -204,7 +204,7 @@ export default function Corset3D({ project, result, error }: Props) {
       } else if (showCup && asm.cup) {
         const mat = new THREE.MeshStandardMaterial({ color: '#f3e6df', roughness: 0.8, side: THREE.DoubleSide, wireframe: wire, transparent: true, opacity: 0.95 });
         g.add(new THREE.Mesh(geometry(asm.cup, mirror), mat));
-        g.add(new THREE.Mesh(geometry(asm.cup.breast, mirror), new THREE.MeshStandardMaterial({ color: '#e8c4b0', roughness: 0.7, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false })));
+        g.add(new THREE.Mesh(geometry(asm.cup.breast, mirror), skin()));
         if (asm.cup.edge.length > 1) g.add(lineObj(asm.cup.edge, '#5b4a42', mirror));
       }
       for (const e of asm.eyelets) {
