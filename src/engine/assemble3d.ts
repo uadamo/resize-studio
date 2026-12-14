@@ -690,7 +690,7 @@ type Surf = (q: Vec, extra?: number) => V3;
 const d3 = (a: V3, b: V3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 /** a polyline on the body surface (in s,h coordinates), parameterised by its length in 3D */
-class SurfPath {
+export class SurfPath {
   L: number[] = [0];
   total: number;
   q: Vec[];
@@ -717,7 +717,7 @@ class SurfPath {
         inner = s < 0 ? Math.min(this.total, 1.5) : Math.max(0, this.total - 1.5);
       const a = this.at(inner / this.total),
         b = this.at(end / this.total);
-      const t = (s - end) / (Math.abs(end - inner) || 1e-9);
+      const t = Math.abs(s - end) / (Math.abs(end - inner) || 1e-9);
       return { x: b.x + (b.x - a.x) * t, y: b.y + (b.y - a.y) * t };
     }
     let i = 0;

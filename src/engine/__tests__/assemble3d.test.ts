@@ -65,3 +65,17 @@ describe('original corset in 3D', () => {
     expect(Math.abs(waist(a) - origWaist)).toBeLessThan(1);
   });
 });
+
+describe('a cup rim laid past the ends of the cup line', () => {
+  it('carries on beyond either end, away from the line, in the line\'s direction', async () => {
+    const { SurfPath } = await import('../assemble3d');
+    // a straight cup line on a flat surface, from (0,0) to (10,0)
+    const flat = (q: { x: number; y: number }) => ({ x: q.x, y: q.y, z: 0 });
+    const P = new SurfPath(Array.from({ length: 11 }, (_, i) => ({ x: i, y: 0 })), flat);
+    const past = (f: number) => P.at(f);
+    // 2 cm past the start (centre front) and 2 cm past the end (side)
+    expect(past(-0.2).x).toBeCloseTo(-2, 5);
+    expect(past(1.2).x).toBeCloseTo(12, 5);
+    expect(past(-0.2).y).toBeCloseTo(0, 5);
+  });
+});
