@@ -1393,7 +1393,9 @@ function relaxCup(pieces: ({ g: { pts: Vec[]; tri: number[] }; f: (p: Vec) => Ve
  * straight lines two and four cells long (the long ones keep curves wide and smooth) */
 const BEND = 0.9,
   STIFF = 1,
-  FOAM = 0.8;
+  FOAM = 0.8,
+  /** the seams, firmer still: they bend only in wide curves */
+  SEAM = 0.99;
 function drape(
   pieces: ({ g: { pts: Vec[]; tri: number[] }; X: Vec[] } | undefined)[],
   welds: Weld[],
@@ -1466,6 +1468,76 @@ function drape(
   const sewn = welds.filter((w) => !w.target);
   const fixed = meshes.map((m) => new Uint8Array(m ? m.V.length : 0));
   for (const w of pinned) for (const v of w.vs) if (meshes[v.pi]) fixed[v.pi][v.vi] = 1;
+  // Foam-backed cups have firm seams (the seam allowances stiffen them), so a seam curves smoothly with the cup instead
+  // of folding like a hinge. Links run across each seam, from a point inside one piece over the seam to a point inside
+  // the other (two and four cells in), and along each seam; all only resist getting shorter than laid flat.
+  const across: [number, number, number, number, number][] = [];
+  const along = meshes.map(() => new Set<number>());
+  for (const w of sewn) {
+    const vs = w.vs.filter((v) => meshes[v.pi]);
+    for (const va of vs)
+      for (const vb of vs) {
+        if (va.pi >= vb.pi) continue;
+        along[va.pi].add(va.vi);
+        along[vb.pi].add(vb.vi);
+        const A = meshes[va.pi]!,
+          B = meshes[vb.pi]!;
+        const S = v3.mul(v3.add(A.V[va.vi], B.V[vb.vi]), 0.5);
+        const ring = (m: Mesh, pi: number, vi: number, D: number) => {
+          const o = m.g.pts[vi],
+            out: [number, number][] = [];
+          m.g.pts.forEach((q, i) => {
+            const d = Math.hypot(q.x - o.x, q.y - o.y);
+            if (d > D * 0.7 && d < D * 1.3 && !fixed[pi][i]) out.push([i, d]);
+          });
+          return out;
+        };
+        for (const D of [1.2, 2.4]) {
+          let best: [number, number, number, number, number] | undefined,
+            bc = -0.8;
+          const ra = ring(A, va.pi, va.vi, D),
+            rb = ring(B, vb.pi, vb.vi, D);
+          for (const [a, da] of ra) {
+            const u = v3.sub(A.V[a], S),
+              lu = Math.hypot(u.x, u.y, u.z) || 1;
+            for (const [b, db] of rb) {
+              const w2 = v3.sub(B.V[b], S);
+              const c = v3.dot(u, w2) / (lu * (Math.hypot(w2.x, w2.y, w2.z) || 1));
+              if (c < bc) {
+                bc = c;
+                best = [va.pi, a, vb.pi, b, da + db];
+              }
+            }
+          }
+          if (best) across.push(best);
+        }
+      }
+  }
+  meshes.forEach((m, pi) => {
+    if (!m) return;
+    const sv = [...along[pi]];
+    for (const a of sv)
+      for (const b of sv) {
+        if (a >= b) continue;
+        const d = Math.hypot(m.g.pts[a].x - m.g.pts[b].x, m.g.pts[a].y - m.g.pts[b].y);
+        if (d > 1 && d < 3.6) m.links.push([a, b, d, SEAM]);
+      }
+  });
+  const firmSeams = () => {
+    for (let rep = 0; rep < 4; rep++)
+      for (const [pa, a, pb, b, L0] of across) {
+        const A = meshes[pa]!.V[a],
+          B = meshes[pb]!.V[b];
+        const dx = B.x - A.x,
+          dy = B.y - A.y,
+          dz = B.z - A.z;
+        const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-9 || len >= L0) continue;
+        const c = (SEAM * (len - L0)) / len / 2;
+        meshes[pa]!.V[a] = { x: A.x + dx * c, y: A.y + dy * c, z: A.z + dz * c };
+        meshes[pb]!.V[b] = { x: B.x - dx * c, y: B.y - dy * c, z: B.z - dz * c };
+      }
+  };
   const weld = () => {
     for (const w of pinned) for (const v of w.vs) if (meshes[v.pi]) meshes[v.pi]!.V[v.vi] = { ...w.t };
     for (const w of sewn) {
@@ -1576,6 +1648,7 @@ function drape(
       // for the breast shows it poking through rather than being stretched over it.
       if (it % 4 === 3 || it === iterations - 1) track(m, pi, it < (onBreast ? iterations - 60 : iterations * 0.4));
     });
+    firmSeams();
     weld();
   }
   return meshes.map((m) => {

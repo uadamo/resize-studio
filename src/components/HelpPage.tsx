@@ -55,7 +55,7 @@ export function HelpPage() {
             the cup line the corset front lies over it); it holds the average measured volume for the bra size (about 225 ml for 75A, 425 ml for 75B,
             700 ml for 75C, 950 ml for 75D; each band step adds half a cup step), in a teardrop shape: full and round below the nipple,
             a straight slope above it. Its projection is whatever that volume needs over its root. The cup pieces are sewn together along their
-            common lines with the rim on the cup line, then the cup settles like foam-lined fabric filled out from inside: each piece
+            common lines with the rim on the cup line, then the cup settles like foam-lined fabric with firm seams, filled out from inside: each piece
             keeps its pattern size and resists bending, like a foam-lined cup, so it takes the shape its pieces make. A round cup stays round; a
             pointed (bullet) cup comes to a point and may stand above the breast. <i>Breast</i> on: the breast holds the cup out
             while it takes shape, as a guide, not a mould; the fabric then settles at its own size, so a cup that is too small
