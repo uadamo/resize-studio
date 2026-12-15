@@ -57,3 +57,39 @@ describe('cutting geometry', () => {
     expect(Math.max(...m.seam.map((q) => q.x))).toBeCloseTo(13, 6);
   });
 });
+
+describe('cutting line where the allowance changes', () => {
+  // a 10 × 20 piece, edges sampled densely with a little noise at their ends (as solved outlines have)
+  const run = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Array.from({ length: 41 }, (_, i) => {
+      const t = i / 40;
+      const wob = i === 1 || i === 39 ? 0.004 : 0;
+      return { x: a.x + (b.x - a.x) * t + wob, y: a.y + (b.y - a.y) * t - wob };
+    });
+  const tl = { x: 0, y: 0 },
+    tr = { x: 10, y: 0 },
+    br = { x: 10, y: 20 },
+    bl = { x: 0, y: 20 };
+  const edges = [
+    { pts: run(tl, tr), sa: 1.5 },
+    { pts: run(tr, br), sa: 1 },
+    { pts: run(br, bl), sa: 1.5 },
+    { pts: run(bl, tl), sa: 2 },
+  ];
+  const seam = edges.flatMap((e) => e.pts.slice(0, -1));
+  // y grows downwards here, so the outline above runs clockwise on paper: out is up, right, down and left
+  const want = [
+    { x: -2, y: -1.5 },
+    { x: 11, y: -1.5 },
+    { x: 11, y: 21.5 },
+    { x: -2, y: 21.5 },
+  ];
+  it('meets at clean corners, with no steps', async () => {
+    const { cutLine } = await import('../../export/seamAllowance');
+    const cut = cutLine(seam, edges);
+    // every point of the cutting line lies on the mitred rectangle…
+    for (const p of cut) expect(dist(p, want)).toBeLessThan(0.02);
+    // …and its corners are there
+    for (const w of want) expect(Math.min(...cut.map((p) => Math.hypot(p.x - w.x, p.y - w.y)))).toBeLessThan(0.02);
+  });
+});
